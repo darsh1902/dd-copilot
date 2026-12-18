@@ -2,11 +2,12 @@
 #
 #   docker compose up --build                                   # http://localhost:8501
 #   UI_PORT=8502 API_PORT=8001 docker compose up --build        # if those ports are taken
-#   docker compose run --rm api python scripts/ingest_corpus.py # one-time: index data/corpus/
+#   docker compose run --rm api python scripts/ingest_corpus.py # one-time: index corpus/
 #
 # Secrets come from .env at runtime (env_file); they are never baked into the image, and the
-# UI container gets none. ./data is mounted into the API: the corpus PDFs, the BM25 index, the
-# result cache. Qdrant keeps its vectors in the qdrant_data volume.
+# UI container gets none. ./data is mounted into the API (the BM25 index, the result cache), and
+# ./corpus (the filings `make ingest` indexes) read-only. Qdrant keeps its vectors in the
+# qdrant_data volume.
 services:
   qdrant:
     # Pinned to match qdrant-client 1.20.x (the client warns when major/minor versions differ).
@@ -33,11 +34,14 @@ services:
   api:
     build: .
     image: dd-copilot:latest
+    # The image's default command is the single-container (Render) setup; here the API runs alone.
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     env_file: .env
     environment:
       QDRANT_URL: http://qdrant:6333
     volumes:
       - ./data:/app/data
+      - ./corpus:/app/corpus:ro   # PDFs added here can be indexed without a rebuild
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:

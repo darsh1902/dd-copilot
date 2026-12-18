@@ -9,6 +9,10 @@ on SEC EDGAR, save it as a PDF and upload it.
 > Status: all five phases done: retrieval and verified answering, a hand-labeled evaluation
 > (see [Evaluation](#evaluation)), and an API, UI, Docker setup and CI.
 
+> **Hosted demo:** the app runs on Render's free tier, which sleeps after 15 minutes without
+> visitors. **The first load may take about a minute** while it wakes up and indexes the sample
+> filings; after that it responds normally.
+
 > **Demo GIF: placeholder.** Record `docs/demo.gif` (upload a 10-K, Analyze, open a ✓
 > citation, ask a question), then replace this note with `![Demo](docs/demo.gif)`.
 
@@ -21,11 +25,11 @@ make stop      # stop; filings and the index are kept
 ```
 The first `make start` creates `.env` from `.env.example` and asks you to put your OpenAI key in
 it. `make` lists the other commands: `restart`, `status`, `logs`, and `ingest` (index the PDFs in
-`data/corpus/`; uploads in the app don't need it). Without make, the same steps are:
+`corpus/`; uploads in the app don't need it). Without make, the same steps are:
 ```bash
 cp .env.example .env    # set OPENAI_API_KEY
 docker compose up --build                                       # UI on http://localhost:8501
-docker compose run --rm api python scripts/ingest_corpus.py     # optional: index data/corpus/*.pdf
+docker compose run --rm api python scripts/ingest_corpus.py     # optional: index corpus/*.pdf
 ```
 The API waits for Qdrant to be healthy, and the UI for the API. Secrets are read from `.env` at
 runtime and never copied into the image; the UI container gets none. Qdrant's data lives in the
@@ -42,12 +46,17 @@ uvicorn api.main:app --reload        # API on http://localhost:8000, docs at /do
 streamlit run ui/app.py              # UI on http://localhost:8501 (another terminal)
 ```
 
-**Free hosting** (Hugging Face Spaces + Qdrant Cloud): `Dockerfile.space` runs the API and the UI
-in one container, with Streamlit on port 7860. It reads `QDRANT_URL` and `QDRANT_API_KEY` for a
-Qdrant Cloud cluster. The filings in `data/corpus/` are baked into the image and indexed at
-startup when the index is empty (`AUTO_INGEST`). A restart only rebuilds the BM25 index, with no
-new embedding calls. `python scripts/prepare_space.py` assembles the Space's files, the PDFs
-included, since `data/` is not in git. Step-by-step: [docs/DEPLOY.md](docs/DEPLOY.md).
+**Free hosting** (Render, Docker): `render.yaml` describes one free web service. Render builds
+it from the root `Dockerfile` and redeploys it on every push to `main`. The image's default
+command (`scripts/start_app.sh`) runs the API and the UI in one container, with Streamlit on
+Render's `$PORT`. Qdrant runs embedded in the API process (`QDRANT_PATH`, qdrant-client's local
+mode), so no database service is needed. On startup the API indexes the sample filings in
+`corpus/` when the index is empty (`AUTO_INGEST`); meanwhile the app says it is indexing. The
+only secret is `OPENAI_API_KEY`, set in Render's dashboard. The free plan has 512 MB of RAM; the
+container used about 170–290 MB idle in local tests. It sleeps after 15 minutes without visitors,
+and its disk is wiped on every restart and wake, so each start embeds the samples again: 399
+chunks, about 271k embedding tokens. Setting `QDRANT_URL` (and `QDRANT_API_KEY`) to a Qdrant
+server keeps the vectors across restarts instead.
 
 ## Try any company
 1. In the sidebar, **Find a 10-K** opens SEC EDGAR's full-text search
@@ -208,7 +217,8 @@ CPU/MPS only. On Linux, install the CPU-only wheel first to avoid several GB of 
 `pip install torch --index-url https://download.pytorch.org/whl/cpu`. The Docker image has no
 `rerank` extra.
 
-Put your own PDFs in `data/corpus/` (gitignored), under any name. The ticker, fiscal year, form
+`corpus/` holds three sample filings (public SEC 10-Ks: Apple, Microsoft, Nike), committed so
+the hosted app can index them on startup. Add your own PDFs there, under any name. The ticker, fiscal year, form
 and company name are read from the cover page (the fiscal year is the year the fiscal year ends
 in). If the cover page does not state one of them, a `TICKER_YEAR_FORM.pdf` name such as
 `AAPL_2026_10K.pdf` supplies it.
@@ -217,8 +227,8 @@ in). If the cover page does not state one of them, a `TICKER_YEAR_FORM.pdf` name
 ```bash
 docker compose up -d qdrant                 # vector DB on :6333, data kept in a Docker volume
 python scripts/ingest_corpus.py --dry-run   # parse and chunk only: chunk counts per Item, no API calls
-python scripts/ingest_corpus.py             # embed and index everything in data/corpus/
-python scripts/ingest_corpus.py data/corpus/AAPL_2026_10K.pdf   # or specific files
+python scripts/ingest_corpus.py             # embed and index everything in corpus/
+python scripts/ingest_corpus.py corpus/AAPL_2026_10K.pdf        # or specific files
 ```
 Re-running is safe: unchanged chunks are not re-embedded. Inspect the vectors at
 http://localhost:6333/dashboard.
@@ -370,11 +380,13 @@ python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM c
 ## Limitations and future work
 - **Uploads are shared.** Everything indexed is visible to every visitor,
   and an upload replaces an indexed filing with the same ticker, year and form. Uploads are not
-  saved to `data/corpus/`, so `ingest_corpus.py` and the long-context baseline don't see them.
-  On Hugging Face Spaces, whose disk is wiped on restart, they also drop out of the company
-  list after a restart, though their vectors stay in Qdrant
-  ([docs/DEPLOY.md](docs/DEPLOY.md)). Rebuilding the keyword index from Qdrant's stored chunks
-  would fix that. Per-user workspaces would fix the rest.
+  saved to `corpus/`, so `ingest_corpus.py` and the long-context baseline don't see them.
+  On Render's free tier, whose disk is wiped on restart, uploads are gone after a restart or
+  wake from sleep. Per-user workspaces and persistent storage would fix this.
+- **The hosted app re-embeds the sample filings on every start** (about 271k embedding tokens),
+  and the first visit after it sleeps takes about a minute. Embedded Qdrant keeps its data on
+  the free tier's temporary disk. A Qdrant server (`QDRANT_URL`), or a paid Render plan with a
+  persistent disk holding `QDRANT_PATH`, avoids the re-embedding.
 - **Some table citations still fail verification.** Numeric matching accepts a table row whose
   numbers appear in order near each other, but a quote that mixes cells from different rows or
   reorders columns still fails (it is shown as unverified, never as fact).

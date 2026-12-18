@@ -1,6 +1,11 @@
-# One image for the API and the UI (docker-compose.yml picks the command).
+# One image for every way the app runs:
+# - Render (the default command, see render.yaml): scripts/start_app.sh runs the API and the UI
+#   in this one container, Streamlit on $PORT, Qdrant embedded in the API process, and indexes
+#   corpus/ at startup.
+# - docker-compose.yml (local): separate api and ui services, each naming its own command,
+#   with a Qdrant server.
 # Default install only: no "rerank" extra, so no PyTorch. Secrets are never copied in:
-# .dockerignore excludes .env, and docker-compose passes it at runtime.
+# .dockerignore excludes .env; they come from the environment at runtime.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -34,9 +39,11 @@ COPY api api
 COPY ui ui
 COPY .streamlit .streamlit
 COPY scripts scripts
+COPY corpus corpus
 
+# A non-root user. data/ holds the indexes and caches.
 RUN useradd --create-home --uid 1000 app && mkdir -p data && chown app data
 USER app
 
 EXPOSE 8000 8501
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["bash", "scripts/start_app.sh"]

@@ -33,7 +33,7 @@ status: ## Show whether each part is running
 logs: ## Follow the app's logs (Ctrl+C to quit)
 	$(DOCKER) compose logs -f api ui
 
-ingest: check-setup ## Index the PDFs in data/corpus/ (uploads in the app don't need this)
+ingest: check-setup ## Index the PDFs in corpus/ (uploads in the app don't need this)
 	$(DOCKER) compose run --rm api python scripts/ingest_corpus.py
 
 check-setup:

@@ -8,9 +8,23 @@ from pydantic import SecretStr
 from adapters.bm25_index import BM25Index
 from adapters.cross_encoder_reranker import CrossEncoderReranker
 from adapters.openai_embedder import OpenAIEmbedder
+from adapters.qdrant_store import QdrantVectorStore
 from core.config import Settings
 from core.container import Container, build_container, build_qdrant_client
+from core.domain import Chunk
 from core.errors import ConfigurationError
+
+CHUNK = Chunk(
+    chunk_id="a" * 64,
+    ticker="TEST",
+    company="Test Co.",
+    form="10-K",
+    fiscal_year=2026,
+    item="1A",
+    page_start=1,
+    page_end=1,
+    text="Invented test text.",
+)
 
 
 def test_settings_load_without_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,6 +56,23 @@ def test_qdrant_client_gets_the_cloud_api_key(monkeypatch: pytest.MonkeyPatch) -
         ("https://example.cloud.qdrant.io:6333", "qdrant-test-key"),
         ("https://example.cloud.qdrant.io:6333", None),  # local Qdrant: no key
     ]
+
+
+def test_qdrant_path_runs_qdrant_embedded(tmp_path: Path) -> None:
+    """QDRANT_PATH: qdrant-client's local mode, no server (the hosted app)."""
+    settings = Settings(
+        _env_file=None,
+        qdrant_url="http://unreachable.invalid:6333",  # ignored when QDRANT_PATH is set
+        qdrant_path=str(tmp_path / "qdrant"),
+        bm25_path=str(tmp_path / "bm25.json"),
+    )
+    store = build_container(settings).vector_store
+    assert isinstance(store, QdrantVectorStore)
+    store.upsert([CHUNK], [[1.0, 0.0, 0.0]])
+    [hit] = store.search([1.0, 0.0, 0.0], k=1, filters=None)
+    assert hit.chunk == CHUNK
+    store.client.close()
+    assert (tmp_path / "qdrant").is_dir()
 
 
 def test_builds_openai_adapters_with_key() -> None:

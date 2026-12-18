@@ -1,0 +1,17 @@
+# Render Blueprint: the app as one free Docker web service, redeployed on every push to main.
+# The root Dockerfile's default command (scripts/start_app.sh) runs the API and the UI in one
+# container, with Qdrant embedded, and indexes corpus/ at startup.
+# Free plan: 512 MB RAM; sleeps after 15 minutes without visitors, and the next visit wakes it
+# (about a minute, plus re-indexing the sample filings).
+services:
+  - type: web
+    name: dd-copilot
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    autoDeployTrigger: commit  # `checksPass` would wait for GitHub CI to pass first
+    healthCheckPath: /_stcore/health  # Streamlit's health endpoint
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false  # never in this file: Render asks for the value when the Blueprint is created

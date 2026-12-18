@@ -41,8 +41,8 @@ from core.retrieval import RERANK_MODES, RetrievalConfig, Retriever
 def build_openai_client(settings: Settings) -> OpenAI:
     if settings.openai_api_key is None:
         raise ConfigurationError(
-            "OPENAI_API_KEY is not set. Add it to .env (see .env.example), or to the secrets of "
-            "your Hugging Face Space (docs/DEPLOY.md)."
+            "OPENAI_API_KEY is not set. Add it to .env (see .env.example), or to the hosting "
+            "service's environment variables."
         )
     # SDK retries are off so tenacity (in the adapters) is the only retry layer.
     return OpenAI(
@@ -53,6 +53,8 @@ def build_openai_client(settings: Settings) -> OpenAI:
 
 
 def build_qdrant_client(settings: Settings) -> QdrantClient:
+    if settings.qdrant_path:
+        return QdrantClient(path=settings.qdrant_path)  # embedded: no server
     key = settings.qdrant_api_key
     return QdrantClient(
         url=settings.qdrant_url,

@@ -38,7 +38,7 @@ def test_index_with_filings_is_left_alone(tmp_path: Path) -> None:
 
 
 def test_restart_rebuilds_the_keyword_index_without_re_embedding(tmp_path: Path) -> None:
-    """A restarted container on Spaces: the vectors are still in Qdrant, the BM25 file is gone."""
+    """A restart with a Qdrant server: the vectors are still there, the BM25 file is gone."""
     rig = Rig()
     corpus = write_corpus(tmp_path, "ZETA_2026_10K.pdf")
     [first] = ingest_corpus_if_empty(rig.pipeline, corpus)

@@ -1,9 +1,10 @@
 """Index the bundled corpus when a fresh deployment starts with an empty index.
 
 Depends on `IngestPipeline` (and through it the `Embedder`, `VectorStore` and `KeywordIndex`
-ports). On a host whose disk does not survive restarts (Hugging Face Spaces) the BM25 file is
-lost on every restart while Qdrant Cloud keeps the vectors: ingesting again then rebuilds the
-keyword index without re-embedding anything, because the pipeline skips chunks Qdrant holds.
+ports). Used on Render, whose free disk is wiped on every restart. With Qdrant embedded
+on that disk, each start indexes the corpus from scratch. With a Qdrant server (QDRANT_URL) the
+vectors survive, and ingesting again only rebuilds the BM25 index: the pipeline skips chunks
+Qdrant already holds.
 """
 
 from pathlib import Path

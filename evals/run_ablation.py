@@ -846,7 +846,7 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--evals", type=Path, default=Path("evals"), help="golden sets folder")
-    parser.add_argument("--corpus", type=Path, default=Path("data/corpus"))
+    parser.add_argument("--corpus", type=Path, default=Path("corpus"))
     parser.add_argument("--out", type=Path, default=Path("evals/results.md"))
     parser.add_argument("--details", type=Path, default=Path("evals/ablation_details.jsonl"))
     parser.add_argument("--k", type=int, default=None, help="chunks per query (default TOP_N)")

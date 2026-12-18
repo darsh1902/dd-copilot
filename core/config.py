@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     # Needed for Qdrant Cloud (and any Qdrant with auth); not for the local Docker one.
     qdrant_api_key: SecretStr | None = None
+    # If set, Qdrant runs embedded in this process (qdrant-client's local mode), storing its data
+    # in this folder, and QDRANT_URL is ignored. Used by the single-container hosted app (Render);
+    # one process at a time can open the folder.
+    qdrant_path: str | None = None
     qdrant_collection: str = "filings"
     bm25_path: str = "data/index/bm25.json"
 
@@ -86,9 +90,9 @@ class Settings(BaseSettings):
     # spend; it is checked before each LLM call. A measured full analysis (snapshot, risks,
     # memo) used about 31k tokens. Rate limits use the `limits` syntax, per
     # client IP; /analyze and /memo share one limit.
-    corpus_dir: str = "data/corpus"
+    corpus_dir: str = "corpus"  # the committed sample filings
     # At API startup, ingest every PDF in CORPUS_DIR if the keyword index is empty (a fresh
-    # container, e.g. on Hugging Face Spaces, whose disk does not survive restarts). Runs in
+    # container, e.g. on Render, whose free disk does not survive restarts). Runs in
     # the background; chunks already in Qdrant are not re-embedded.
     auto_ingest: bool = False
     request_token_budget: int = Field(default=60_000, ge=1)

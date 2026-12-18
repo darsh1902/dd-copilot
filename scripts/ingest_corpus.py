@@ -4,7 +4,7 @@ Ticker, fiscal year and form are read from each filing's cover page; a TICKER_YE
 (e.g. AAPL_2026_10K.pdf) fills in any the cover page omits. Safe to re-run: unchanged chunks are
 not re-embedded.
 
-    python scripts/ingest_corpus.py                 # ingest data/corpus/*.pdf
+    python scripts/ingest_corpus.py                 # ingest corpus/*.pdf
     python scripts/ingest_corpus.py --dry-run       # parse and chunk only: no OpenAI, no Qdrant
     python scripts/ingest_corpus.py path/to/AAPL_2026_10K.pdf   # specific files
 """
@@ -25,7 +25,7 @@ from core.pipelines.ingest_pipeline import IngestResult
 
 log = structlog.get_logger("ingest_corpus")
 
-DEFAULT_CORPUS = Path("data/corpus")
+DEFAULT_CORPUS = Path("corpus")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

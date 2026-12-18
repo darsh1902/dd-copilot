@@ -17,7 +17,7 @@ The golden sets, and the ablation study that scores the system against them. Lat
 
 ## Building the sets
 
-The build needs the filings in `data/corpus/` (`AAPL_2026_10K.pdf`, `MSFT_2026_10K.pdf`, `NKE_2026_10K.pdf`) and a built index, since it reads chunks from `data/index/bm25.json`:
+The build needs the filings in `corpus/` (`AAPL_2026_10K.pdf`, `MSFT_2026_10K.pdf`, `NKE_2026_10K.pdf`) and a built index, since it reads chunks from `data/index/bm25.json`:
 
 ```bash
 python scripts/ingest_corpus.py   # only if the index is missing or out of date
@@ -27,7 +27,7 @@ python evals/build_golden.py
 Run it from the repo root. It makes no network calls and does not need Qdrant or `OPENAI_API_KEY`. Flags, for non-default locations:
 
 ```bash
-python evals/build_golden.py --index data/index/bm25.json --corpus data/corpus --out evals
+python evals/build_golden.py --index data/index/bm25.json --corpus corpus --out evals
 ```
 
 ## How labels are checked
