@@ -9,7 +9,7 @@ from adapters.bm25_index import BM25Index
 from adapters.cross_encoder_reranker import CrossEncoderReranker
 from adapters.openai_embedder import OpenAIEmbedder
 from core.config import Settings
-from core.container import Container, build_container
+from core.container import Container, build_container, build_qdrant_client
 from core.errors import ConfigurationError
 
 
@@ -27,6 +27,21 @@ def test_missing_key_fails_only_when_openai_is_used(tmp_path: Path) -> None:
     assert isinstance(container.keyword_index, BM25Index)  # needs no key
     with pytest.raises(ConfigurationError, match="OPENAI_API_KEY"):
         _ = container.embedder
+
+
+def test_qdrant_client_gets_the_cloud_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[dict[str, object]] = []
+    monkeypatch.setattr("core.container.QdrantClient", lambda **kw: built.append(kw))
+    monkeypatch.setenv("QDRANT_URL", "https://example.cloud.qdrant.io:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test-key")
+    settings = Settings(_env_file=None)
+    assert "qdrant-test-key" not in repr(settings)  # SecretStr
+    build_qdrant_client(settings)
+    build_qdrant_client(Settings(_env_file=None, qdrant_api_key=None))
+    assert [(kw["url"], kw["api_key"]) for kw in built] == [
+        ("https://example.cloud.qdrant.io:6333", "qdrant-test-key"),
+        ("https://example.cloud.qdrant.io:6333", None),  # local Qdrant: no key
+    ]
 
 
 def test_builds_openai_adapters_with_key() -> None:

@@ -40,12 +40,24 @@ from core.retrieval import RERANK_MODES, RetrievalConfig, Retriever
 
 def build_openai_client(settings: Settings) -> OpenAI:
     if settings.openai_api_key is None:
-        raise ConfigurationError("OPENAI_API_KEY is not set. Add it to .env (see .env.example).")
+        raise ConfigurationError(
+            "OPENAI_API_KEY is not set. Add it to .env (see .env.example), or to the secrets of "
+            "your Hugging Face Space (docs/DEPLOY.md)."
+        )
     # SDK retries are off so tenacity (in the adapters) is the only retry layer.
     return OpenAI(
         api_key=settings.openai_api_key.get_secret_value(),
         timeout=settings.request_timeout_s,
         max_retries=0,
+    )
+
+
+def build_qdrant_client(settings: Settings) -> QdrantClient:
+    key = settings.qdrant_api_key
+    return QdrantClient(
+        url=settings.qdrant_url,
+        api_key=key.get_secret_value() if key is not None else None,
+        timeout=int(settings.request_timeout_s),
     )
 
 
@@ -83,10 +95,9 @@ class Container:
 
     @cached_property
     def vector_store(self) -> VectorStore:
-        client = QdrantClient(
-            url=self.settings.qdrant_url, timeout=int(self.settings.request_timeout_s)
+        return QdrantVectorStore(
+            build_qdrant_client(self.settings), self.settings.qdrant_collection
         )
-        return QdrantVectorStore(client, self.settings.qdrant_collection)
 
     @cached_property
     def keyword_index(self) -> KeywordIndex:

@@ -42,6 +42,13 @@ uvicorn api.main:app --reload        # API on http://localhost:8000, docs at /do
 streamlit run ui/app.py              # UI on http://localhost:8501 (another terminal)
 ```
 
+**Free hosting** (Hugging Face Spaces + Qdrant Cloud): `Dockerfile.space` runs the API and the UI
+in one container, with Streamlit on port 7860. It reads `QDRANT_URL` and `QDRANT_API_KEY` for a
+Qdrant Cloud cluster. The filings in `data/corpus/` are baked into the image and indexed at
+startup when the index is empty (`AUTO_INGEST`). A restart only rebuilds the BM25 index, with no
+new embedding calls. `python scripts/prepare_space.py` assembles the Space's files, the PDFs
+included, since `data/` is not in git. Step-by-step: [docs/DEPLOY.md](docs/DEPLOY.md).
+
 ## Try any company
 1. In the sidebar, **Find a 10-K** opens SEC EDGAR's full-text search
    (https://www.sec.gov/search-filings) in a new tab. Find the company's latest 10-K and save
@@ -364,7 +371,10 @@ python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM c
 - **Uploads are shared.** Everything indexed is visible to every visitor,
   and an upload replaces an indexed filing with the same ticker, year and form. Uploads are not
   saved to `data/corpus/`, so `ingest_corpus.py` and the long-context baseline don't see them.
-  Per-user workspaces would fix both.
+  On Hugging Face Spaces, whose disk is wiped on restart, they also drop out of the company
+  list after a restart, though their vectors stay in Qdrant
+  ([docs/DEPLOY.md](docs/DEPLOY.md)). Rebuilding the keyword index from Qdrant's stored chunks
+  would fix that. Per-user workspaces would fix the rest.
 - **Some table citations still fail verification.** Numeric matching accepts a table row whose
   numbers appear in order near each other, but a quote that mixes cells from different rows or
   reorders columns still fails (it is shown as unverified, never as fact).

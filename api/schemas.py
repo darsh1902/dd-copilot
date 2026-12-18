@@ -260,6 +260,7 @@ class HealthResponse(BaseModel):
     filings: int
     result_cache: bool
     request_token_budget: int
+    ingesting: bool  # an ingestion (an upload, or AUTO_INGEST at startup) is running
 
 
 class ErrorResponse(BaseModel):

@@ -4,7 +4,8 @@
 
 Endpoints (OpenAPI docs at /docs):
 
-- GET  /health                   liveness, configuration and the number of indexed filings
+- GET  /health                   liveness, configuration, the number of indexed filings and
+                                 whether an ingestion is running
 - GET  /filings                  the indexed filings (ticker, company, form, fiscal year)
 - POST /ask                      answer a question with verified citations and retrieval debug info
 - POST /analyze/{ticker}/{year}  company snapshot, risk flags and diligence memo for one filing
@@ -76,6 +77,7 @@ from core.errors import (
 )
 from core.ingest import load_filing, load_filing_bytes
 from core.log_config import configure_logging
+from core.pipelines.bootstrap import ingest_corpus_if_empty
 from core.pipelines.ingest_pipeline import IngestPipeline
 
 log = structlog.get_logger(__name__)
@@ -301,10 +303,25 @@ def create_app(container: Container | None = None, *, configure_logs: bool = Tru
     per_ip = limiter.limit(settings.rate_limit_per_ip, key_func=get_remote_address)
     ingest_lock = threading.Lock()
 
+    def auto_ingest() -> None:
+        """AUTO_INGEST: index the corpus folder if the index is empty. Holds the ingest lock, so
+        uploads get 409 until it is done; /health reports `ingesting` meanwhile."""
+        with ingest_lock:
+            try:
+                ingest_corpus_if_empty(services.ingest_pipeline, Path(settings.corpus_dir))
+            except CopilotError as exc:
+                log.error("auto_ingest_failed", error=str(exc))
+
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if configure_logs:
             configure_logging(verbose=True)
+        if settings.auto_ingest:
+            # In the background, so the API serves (and reports progress) while it runs.
+            app.state.auto_ingest = threading.Thread(
+                target=auto_ingest, name="auto-ingest", daemon=True
+            )
+            app.state.auto_ingest.start()
         yield
 
     app = FastAPI(
@@ -355,6 +372,7 @@ def create_app(container: Container | None = None, *, configure_logs: bool = Tru
             filings=len(await catalog()),
             result_cache=settings.result_cache_enabled,
             request_token_budget=settings.request_token_budget,
+            ingesting=ingest_lock.locked(),
         )
 
     @app.get("/filings")

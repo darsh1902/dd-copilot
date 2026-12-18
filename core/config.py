@@ -38,6 +38,8 @@ class Settings(BaseSettings):
 
     # Indexes
     qdrant_url: str = "http://localhost:6333"
+    # Needed for Qdrant Cloud (and any Qdrant with auth); not for the local Docker one.
+    qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "filings"
     bm25_path: str = "data/index/bm25.json"
 
@@ -85,6 +87,10 @@ class Settings(BaseSettings):
     # memo) used about 31k tokens. Rate limits use the `limits` syntax, per
     # client IP; /analyze and /memo share one limit.
     corpus_dir: str = "data/corpus"
+    # At API startup, ingest every PDF in CORPUS_DIR if the keyword index is empty (a fresh
+    # container, e.g. on Hugging Face Spaces, whose disk does not survive restarts). Runs in
+    # the background; chunks already in Qdrant are not re-embedded.
+    auto_ingest: bool = False
     request_token_budget: int = Field(default=60_000, ge=1)
     rate_limit_ask: str = "30/minute"
     rate_limit_analyze: str = "6/minute"

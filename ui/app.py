@@ -364,10 +364,14 @@ def keep_valid(key: str, options: list[Any]) -> None:
         del st.session_state[key]
 
 
-def select(ticker: str, year: int, message: str) -> None:
-    """Refresh the company list, select the filing and show `message` after the rerun."""
+def refresh_catalog() -> None:
     filings.clear()
     health.clear()
+
+
+def select(ticker: str, year: int, message: str) -> None:
+    """Refresh the company list, select the filing and show `message` after the rerun."""
+    refresh_catalog()
     st.session_state.ticker_choice = ticker
     st.session_state.year_choice = year
     st.session_state.notice = message
@@ -430,8 +434,13 @@ def main() -> None:
         except ApiError as exc:
             st.error(f"{exc} Start it with `uvicorn api.main:app --reload`.")
             st.stop()
+        if info.get("ingesting"):
+            # e.g. AUTO_INGEST indexing the bundled filings after a (re)start
+            st.info("Indexing filings: more will appear in a minute or two.")
+            st.button("Check again", on_click=refresh_catalog)
         if not catalog:
-            st.info("No filings indexed yet: upload a 10-K PDF above.")
+            if not info.get("ingesting"):
+                st.info("No filings indexed yet: upload a 10-K PDF above.")
             st.stop()
         companies = {f["ticker"]: f["company"] for f in catalog}
         tickers = sorted(companies)

@@ -4,6 +4,7 @@ The container builds the real retriever, pipelines and agents from `tests/fakes.
 tests cover the wiring as well as the HTTP layer. No network, no OpenAI, no Qdrant.
 """
 
+import threading
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -74,7 +75,8 @@ class Api:
             self.container.reranker = IdentityReranker()
             self.container.llm_adapter = self.llm
             self.container.result_cache = InMemoryResultCache()
-        self.client = TestClient(create_app(self.container, configure_logs=False))
+        self.app = create_app(self.container, configure_logs=False)
+        self.client = TestClient(self.app)
 
     @property
     def calls(self) -> int:
@@ -112,6 +114,7 @@ def test_health_and_filings(tmp_path: Path) -> None:
         "filings": 2,
         "result_cache": True,
         "request_token_budget": 60_000,
+        "ingesting": False,
     }
     filings = api.client.get("/filings").json()["filings"]
     assert [(f["ticker"], f["company"], f["fiscal_year"]) for f in filings] == [
@@ -327,6 +330,44 @@ def test_ingest_validates_file_names(tmp_path: Path, files: list[str], status: i
 
 def test_ingest_with_an_empty_corpus_is_404(tmp_path: Path) -> None:
     assert Api(tmp_path).client.post("/ingest").status_code == 404
+
+
+class BlockingEmbedder(FakeEmbedder):
+    """Holds each call until `release` is set, so a test can look at a running ingestion."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.started.set()
+        assert self.release.wait(timeout=30)
+        return super().embed(texts)
+
+
+def test_auto_ingest_indexes_the_corpus_at_startup(tmp_path: Path) -> None:
+    write_pdf(tmp_path / "corpus" / "ZETA_2026_10K.pdf", FILING_TEXT)
+    api = Api(tmp_path, corpus=[], auto_ingest=True)
+    embedder = BlockingEmbedder()
+    api.container.embedder = embedder
+    with api.client:  # runs the lifespan, which starts the ingestion in the background
+        assert embedder.started.wait(timeout=30)
+        assert api.client.get("/health").json()["ingesting"] is True
+        assert api.client.post("/ingest").status_code == 409  # one ingestion at a time
+        embedder.release.set()
+        api.app.state.auto_ingest.join(timeout=30)
+        assert api.client.get("/health").json()["ingesting"] is False
+        filings = api.client.get("/filings").json()["filings"]
+    assert [f["ticker"] for f in filings] == ["ZETA"]
+
+
+def test_auto_ingest_is_off_by_default(tmp_path: Path) -> None:
+    write_pdf(tmp_path / "corpus" / "ZETA_2026_10K.pdf", FILING_TEXT)
+    api = Api(tmp_path, corpus=[])
+    with api.client:
+        assert api.client.get("/filings").json()["filings"] == []
+    assert not hasattr(api.app.state, "auto_ingest")
 
 
 # --- /ingest: PDF upload ------------------------------------------------------------------------
