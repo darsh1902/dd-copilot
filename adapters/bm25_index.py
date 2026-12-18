@@ -110,4 +110,4 @@ class BM25Index:
 
 
 def _chunk_key(chunk: Chunk) -> tuple[str, int, str, int, str]:
-    return (chunk.ticker, chunk.fiscal_year, chunk.form, chunk.page_start, chunk.chunk_id)
+    return (chunk.ticker, chunk.fiscal_year, chunk.form, chunk.page_start or 0, chunk.chunk_id)

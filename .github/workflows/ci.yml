@@ -1,0 +1,53 @@
+# Lint, type-check and test on every push and pull request. No secrets: the tests use fakes
+# for OpenAI, Qdrant and SEC EDGAR, so no API key or service is needed.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/.cache/tiktoken
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # tiktoken downloads its encodings on first use; keep them between runs.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tiktoken
+          key: tiktoken-v1
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Mypy
+        run: mypy core adapters api ui evals tests scripts
+
+      - name: Pytest
+        run: pytest -q

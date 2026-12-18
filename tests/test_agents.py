@@ -2,39 +2,16 @@
 
 import pytest
 
-from core.domain import Citation
 from core.errors import RetrievalError
-from core.schemas import Answer, CompanySnapshot, DiligenceMemo, RiskFlagDraft, RiskFlagDrafts
+from core.schemas import Answer, CompanySnapshot, DiligenceMemo, RiskFlagDrafts
 from tests.fakes import FakeLLMClient
-from tests.rigs import SUPPLY_QUOTE, Rig, context_ids, items_of
-
-SNAPSHOT_QUOTE = "Acme Corp. designs and sells industrial widgets to factories."
-SNAPSHOT = CompanySnapshot(
-    name="Acme Corp.",
-    sector="Industrial widgets",
-    revenue=None,
-    key_customers=["factories"],
-    competitors=["regional widget makers"],
-    citations=[Citation(chunk_id="business", page=1, quote=SNAPSHOT_QUOTE)],
-)
-REAL_RISK = RiskFlagDraft(
-    category="operational",
-    severity="high",
-    summary="Single-supplier dependence for widgets.",
-    citations=[Citation(chunk_id="supply", page=11, quote=SUPPLY_QUOTE)],
-)
-FAKE_RISK = RiskFlagDraft(
-    category="financial",
-    severity="medium",
-    summary="Debt covenants may be breached.",
-    citations=[Citation(chunk_id="fx", page=1, quote="our lenders may accelerate all of our debt")],
-)
-RISKS = RiskFlagDrafts(risks=[REAL_RISK, FAKE_RISK])
-MEMO = DiligenceMemo(
-    overview="Acme Corp. sells industrial widgets.",
-    key_risks=["Single-supplier dependence."],
-    open_questions=["Confirm whether debt covenants exist."],
-    recommendation="Review supplier contracts first.",
+from tests.rigs import (
+    MEMO,
+    RISKS,
+    SNAPSHOT,
+    Rig,
+    context_ids,
+    items_of,
 )
 
 

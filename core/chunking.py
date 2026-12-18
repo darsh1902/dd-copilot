@@ -220,7 +220,9 @@ def chunk_filing(
     enc = encoding_for(tokenizer_model)
     chunks: dict[str, Chunk] = {}  # keyed by chunk_id: identical text in one Item is kept once
 
-    def page_at(pos: int) -> int:
+    def page_at(pos: int) -> int | None:
+        if not filing.paginated:
+            return None
         return filing.pages[bisect_right(page_starts, pos) - 1].page
 
     for section in sections:

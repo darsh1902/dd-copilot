@@ -219,6 +219,43 @@ class IdentityReranker:
         return candidates[:top_n]
 
 
+class InMemoryResultCache:
+    """`ResultCache` backed by a dict."""
+
+    def __init__(self) -> None:
+        self.entries: dict[str, str] = {}
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def get(self, key: str) -> str | None:
+        return self.entries.get(key)
+
+    def put(self, key: str, value: str) -> None:
+        self.entries[key] = value
+
+
+# An invented 10-K primary document in the style of EDGAR inline XBRL: a hidden XBRL header,
+# headings split across spans, a table, and non-breaking spaces.
+FILING_HTML = """<html><head><title>zeta-20261231</title><style>p {margin:0}</style></head>
+<body>
+<div style="display:none"><ix:header><ix:hidden>dei:EntityRegistrantName Zeta</ix:hidden>
+</ix:header></div>
+<div><span>ZETA WIDGETS INC.</span></div>
+<div>(Exact name of registrant as specified in its charter)</div>
+<div><span style="font-weight:bold">Item&#160;1.</span><span> Business</span></div>
+<p>Zeta Widgets designs and sells industrial widgets to factories and distributors.</p>
+<div><span style="font-weight:bold">Item&#160;1A.</span><span> Risk Factors</span></div>
+<p>We depend on a single supplier of widget parts, and a disruption at that supplier
+could halt our production for several months.</p>
+<div><b>ITEM 7.</b> Management&#8217;s Discussion and Analysis</div>
+<table>
+<tr><td>Total net sales</td><td>$</td><td>1,514.7</td><td>$</td><td>1,390.8</td></tr>
+</table>
+</body></html>
+"""
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = math.sqrt(sum(x * x for x in a))

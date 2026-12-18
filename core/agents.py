@@ -12,6 +12,11 @@ with several sub-queries so the context covers each thing it must extract:
   so it only restates findings that were checked against the filing.
 
 Prompts load from `prompts/` (`snapshot`, `risks`, `memo`; Q&A uses `answer`).
+
+With a result cache (`core.cache`), each model output is reused when its inputs are unchanged:
+snapshot and risks are keyed by their task, filing, retrieved chunk IDs and prompt version; the
+memo by its task, filing, prompt version and a hash of the findings it is written from.
+Citations are verified again on every cache hit.
 """
 
 import json
@@ -21,11 +26,12 @@ from dataclasses import dataclass, replace
 import structlog
 from pydantic import BaseModel
 
+from core.cache import CacheKey, LLMResultCache, cached_parse, hash_text
 from core.domain import Chunk, Filters, ReasoningEffort
 from core.errors import RetrievalError
 from core.pipelines.answer_pipeline import AnswerPipeline, AnswerResult
 from core.ports import LLMClient
-from core.prompts import PromptLibrary, neutralize, render_context, user_message
+from core.prompts import Prompt, PromptLibrary, neutralize, render_context, user_message
 from core.retrieval import Retriever
 from core.schemas import CompanySnapshot, DiligenceMemo, RiskFlag, RiskFlagDrafts
 from core.tracing import StageEvent, Trace, Usage, start_trace
@@ -97,6 +103,7 @@ class SnapshotResult(BaseModel):
     snapshot: CompanySnapshot
     checks: list[CitationCheck]
     chunks: list[Chunk]
+    cached: bool = False  # the model's output came from the result cache
 
     @property
     def verified(self) -> bool:
@@ -113,6 +120,7 @@ class RisksResult(BaseModel):
     fiscal_year: int
     risks: list[RiskFinding]
     chunks: list[Chunk]
+    cached: bool = False
 
 
 class MemoResult(BaseModel):
@@ -120,6 +128,7 @@ class MemoResult(BaseModel):
     fiscal_year: int
     memo: DiligenceMemo
     markdown: str
+    cached: bool = False
 
 
 class Analysis(BaseModel):
@@ -129,6 +138,11 @@ class Analysis(BaseModel):
     trace_id: str
     stages: list[StageEvent]
     usage: Usage
+
+    @property
+    def cached(self) -> bool:
+        """True when no model call was made: all three outputs came from the cache."""
+        return self.snapshot.cached and self.risks.cached and self.memo.cached
 
 
 def render_memo(memo: DiligenceMemo, snapshot: SnapshotResult, risks: RisksResult) -> str:
@@ -167,6 +181,7 @@ class Agents:
         extraction_effort: ReasoningEffort,
         analysis_effort: ReasoningEffort,
         rerank_candidates: int = 30,
+        cache: LLMResultCache | None = None,
     ) -> None:
         self.retriever = retriever
         self.llm = llm
@@ -176,6 +191,29 @@ class Agents:
         self.analysis_effort = analysis_effort
         # Agents run several sub-queries, so each reranks fewer candidates than a question does.
         self.rerank_candidates = rerank_candidates
+        self.cache = cache
+
+    def _key(
+        self,
+        kind: str,
+        request: str,
+        ticker: str,
+        year: int,
+        prompt: Prompt,
+        effort: ReasoningEffort,
+        *,
+        chunks: Sequence[Chunk] = (),
+        inputs: str = "",
+    ) -> CacheKey:
+        return CacheKey(
+            kind=kind,
+            question=request,
+            filters=Filters(ticker=ticker, fiscal_year=year),
+            chunk_ids=tuple(c.chunk_id for c in chunks),
+            prompt=prompt.fingerprint,
+            effort=effort,
+            inputs=inputs,
+        )
 
     def _gather(
         self, trace: Trace, ticker: str, year: int, queries: Sequence[TargetedQuery]
@@ -204,18 +242,37 @@ class Agents:
                 trace.stage("generate", agent="snapshot", prompt=prompt.id, chunks=len(chunks)),
                 structlog.contextvars.bound_contextvars(call="extract_snapshot", prompt=prompt.id),
             ):
-                snapshot = self.llm.parse(
-                    system=prompt.text,
-                    user=user_message(render_context(chunks), request),
-                    schema=CompanySnapshot,
-                    effort=self.extraction_effort,
+                key = self._key(
+                    "snapshot",
+                    request,
+                    ticker,
+                    fiscal_year,
+                    prompt,
+                    self.extraction_effort,
+                    chunks=chunks,
+                )
+                snapshot, cached = cached_parse(
+                    self.cache,
+                    key,
+                    CompanySnapshot,
+                    lambda: self.llm.parse(
+                        system=prompt.text,
+                        user=user_message(render_context(chunks), request),
+                        schema=CompanySnapshot,
+                        effort=self.extraction_effort,
+                    ),
                 )
             with trace.stage("verify", agent="snapshot") as info:
                 checks = check_citations(snapshot.citations, {c.chunk_id: c for c in chunks})
                 info["citations"] = len(checks)
                 info["verified"] = sum(c.verified for c in checks)
         return SnapshotResult(
-            ticker=ticker, fiscal_year=fiscal_year, snapshot=snapshot, checks=checks, chunks=chunks
+            ticker=ticker,
+            fiscal_year=fiscal_year,
+            snapshot=snapshot,
+            checks=checks,
+            chunks=chunks,
+            cached=cached,
         )
 
     def find_risks(self, ticker: str, fiscal_year: int) -> RisksResult:
@@ -227,11 +284,25 @@ class Agents:
                 trace.stage("generate", agent="risks", prompt=prompt.id, chunks=len(chunks)),
                 structlog.contextvars.bound_contextvars(call="find_risks", prompt=prompt.id),
             ):
-                drafts = self.llm.parse(
-                    system=prompt.text,
-                    user=user_message(render_context(chunks), request),
-                    schema=RiskFlagDrafts,
-                    effort=self.analysis_effort,
+                key = self._key(
+                    "risks",
+                    request,
+                    ticker,
+                    fiscal_year,
+                    prompt,
+                    self.analysis_effort,
+                    chunks=chunks,
+                )
+                drafts, cached = cached_parse(
+                    self.cache,
+                    key,
+                    RiskFlagDrafts,
+                    lambda: self.llm.parse(
+                        system=prompt.text,
+                        user=user_message(render_context(chunks), request),
+                        schema=RiskFlagDrafts,
+                        effort=self.analysis_effort,
+                    ),
                 )
             by_id = {c.chunk_id: c for c in chunks}
             with trace.stage("verify", agent="risks") as info:
@@ -243,7 +314,9 @@ class Agents:
                 ]
                 info["risks"] = len(findings)
                 info["verified"] = sum(f.flag.verified for f in findings)
-        return RisksResult(ticker=ticker, fiscal_year=fiscal_year, risks=findings, chunks=chunks)
+        return RisksResult(
+            ticker=ticker, fiscal_year=fiscal_year, risks=findings, chunks=chunks, cached=cached
+        )
 
     def answer(self, question: str, filters: Filters | None = None) -> AnswerResult:
         return self.answer_pipeline.run(question, filters)
@@ -274,17 +347,32 @@ class Agents:
             trace.stage("generate", agent="memo", prompt=prompt.id, risks=len(verified)),
             structlog.contextvars.bound_contextvars(call="write_memo", prompt=prompt.id),
         ):
-            memo = self.llm.parse(
-                system=prompt.text,
-                user=user_message(context, request),
-                schema=DiligenceMemo,
-                effort=self.analysis_effort,
+            key = self._key(
+                "memo",
+                request,
+                snapshot.ticker,
+                snapshot.fiscal_year,
+                prompt,
+                self.analysis_effort,
+                inputs=hash_text(context),
+            )
+            memo, cached = cached_parse(
+                self.cache,
+                key,
+                DiligenceMemo,
+                lambda: self.llm.parse(
+                    system=prompt.text,
+                    user=user_message(context, request),
+                    schema=DiligenceMemo,
+                    effort=self.analysis_effort,
+                ),
             )
         return MemoResult(
             ticker=snapshot.ticker,
             fiscal_year=snapshot.fiscal_year,
             memo=memo,
             markdown=render_memo(memo, snapshot, risks),
+            cached=cached,
         )
 
     def analyze(self, ticker: str, fiscal_year: int) -> Analysis:

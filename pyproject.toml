@@ -20,6 +20,9 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "slowapi>=0.1.9",
+    "python-multipart>=0.0.9",  # PDF uploads to POST /ingest
+    "httpx>=0.27",  # the UI's API client; FastAPI's TestClient
     "streamlit>=1.35",
 ]
 

@@ -624,6 +624,7 @@ def write_report(
     label_version = {a.get("label_version", "v1") for a in answers.values()}
     n_traps = sum(not a["expected_found"] for a in answers.values())
     answer_mode = settings.retrieval_mode
+    answer_version = settings.prompt_versions.get("answer", settings.prompt_version)
     winners = best_modes(ret_runs)
     out = [
         "# Ablation results",
@@ -638,7 +639,7 @@ def write_report(
         f"- LLM `{settings.model_name}` "
         f"(reasoning effort `{settings.reasoning_effort_extraction}`), "
         f"embeddings `{settings.embedding_model}`, reranker `{settings.reranker_model}` on "
-        f"{settings.reranker_device}. Prompt `answer_{settings.prompt_version}`.",
+        f"{settings.reranker_device}. Prompt `answer_{answer_version}`.",
         f"- Retrieval: top {k} chunks; dense top-{settings.dense_k} + BM25 top-{settings.bm25_k}, "
         f"RRF k={settings.rrf_k}; {settings.rerank_candidates} fused candidates reranked (the "
         "cross-encoder reads the first 512 tokens of each question-chunk pair).",
@@ -868,7 +869,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
 
-    settings = get_settings()
+    # No result cache: every system must make its real calls, or cost and latency are wrong.
+    settings = get_settings().model_copy(update={"result_cache_enabled": False})
     k = args.k or settings.top_n
     retrieval_golden = {g["id"]: g for g in load_jsonl(args.evals / "retrieval_golden.jsonl")}
     answers = {a["id"]: a for a in load_jsonl(args.evals / "answer_golden.jsonl")}

@@ -11,9 +11,10 @@ The system prompt goes in `instructions` and does not change between calls, so O
 caching can reuse it. Only the user message (context plus request) varies.
 """
 
+import hashlib
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -32,17 +33,32 @@ class Prompt:
 
     @property
     def id(self) -> str:
-        """e.g. "answer_v1": logged with each call and part of future cache keys."""
+        """e.g. "answer_v1": logged with each call."""
         return f"{self.name}_{self.version}"
+
+    @property
+    def fingerprint(self) -> str:
+        """The id plus a hash of the text, e.g. "answer_v1@3f2a9c01b7d4": part of result-cache
+        keys, so editing a prompt file in place also invalidates its cached results."""
+        return f"{self.id}@{hashlib.sha256(self.text.encode()).hexdigest()[:12]}"
 
 
 class PromptLibrary:
-    def __init__(self, directory: Path, version: str) -> None:
+    """Prompts by name. Each uses `version` unless `overrides` pins it to another, so one prompt
+    can move to a new version while the others keep theirs."""
+
+    def __init__(
+        self, directory: Path, version: str, overrides: Mapping[str, str] | None = None
+    ) -> None:
         self.directory = directory
         self.version = version
+        self.overrides = dict(overrides or {})
+
+    def version_of(self, name: str) -> str:
+        return self.overrides.get(name, self.version)
 
     def get(self, name: str) -> Prompt:
-        return _load(self.directory, name, self.version)
+        return _load(self.directory, name, self.version_of(name))
 
 
 @cache
@@ -67,11 +83,12 @@ def _attr(value: object) -> str:
 
 
 def render_chunk(chunk: Chunk) -> str:
-    pages = (
-        str(chunk.page_start)
-        if chunk.page_start == chunk.page_end
-        else f"{chunk.page_start}-{chunk.page_end}"
-    )
+    if not chunk.paginated:
+        pages = "none"  # HTML filing: cited by Item; the verifier ignores the page
+    elif chunk.page_start == chunk.page_end:
+        pages = str(chunk.page_start)
+    else:
+        pages = f"{chunk.page_start}-{chunk.page_end}"
     attrs = (
         f'chunk_id="{_attr(chunk.chunk_id)}" ticker="{_attr(chunk.ticker)}" '
         f'company="{_attr(chunk.company)}" form="{_attr(chunk.form)}" '

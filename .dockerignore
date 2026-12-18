@@ -1,0 +1,27 @@
+# Secrets and data never enter the build context.
+.env
+.env.*
+!.env.example
+data/
+memo.md
+
+# Not needed in the image
+.git/
+.github/
+.claude/
+CLAUDE.md
+.venv/
+venv/
+tests/
+evals/
+docs/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.DS_Store

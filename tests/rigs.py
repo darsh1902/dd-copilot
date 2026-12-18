@@ -7,10 +7,12 @@ import re
 from pathlib import Path
 
 from core.agents import Agents
-from core.domain import Chunk
+from core.config import DEFAULT_PROMPT_VERSIONS
+from core.domain import Chunk, Citation
 from core.pipelines.answer_pipeline import AnswerPipeline
 from core.prompts import PromptLibrary
 from core.retrieval import RetrievalConfig, Retriever
+from core.schemas import CompanySnapshot, DiligenceMemo, RiskFlagDraft, RiskFlagDrafts
 from tests.fakes import (
     FakeEmbedder,
     FakeKeywordIndex,
@@ -20,7 +22,10 @@ from tests.fakes import (
     make_chunk,
 )
 
-PROMPTS = PromptLibrary(Path(__file__).resolve().parents[1] / "prompts", "v1")
+# The prompt versions the app uses by default.
+PROMPTS = PromptLibrary(
+    Path(__file__).resolve().parents[1] / "prompts", "v1", DEFAULT_PROMPT_VERSIONS
+)
 
 
 def acme(chunk_id: str, item: str, text: str, pages: tuple[int, int] = (1, 1)) -> Chunk:
@@ -46,6 +51,37 @@ CORPUS = [
         "other", "Other Co. has a single supplier of widgets that could disrupt production."
     ),
 ]
+
+
+# Scripted agent outputs. FAKE_RISK cites a quote that is not in its chunk.
+SNAPSHOT_QUOTE = "Acme Corp. designs and sells industrial widgets to factories."
+SNAPSHOT = CompanySnapshot(
+    name="Acme Corp.",
+    sector="Industrial widgets",
+    revenue=None,
+    key_customers=["factories"],
+    competitors=["regional widget makers"],
+    citations=[Citation(chunk_id="business", page=1, quote=SNAPSHOT_QUOTE)],
+)
+REAL_RISK = RiskFlagDraft(
+    category="operational",
+    severity="high",
+    summary="Single-supplier dependence for widgets.",
+    citations=[Citation(chunk_id="supply", page=11, quote=SUPPLY_QUOTE)],
+)
+FAKE_RISK = RiskFlagDraft(
+    category="financial",
+    severity="medium",
+    summary="Debt covenants may be breached.",
+    citations=[Citation(chunk_id="fx", page=1, quote="our lenders may accelerate all of our debt")],
+)
+RISKS = RiskFlagDrafts(risks=[REAL_RISK, FAKE_RISK])
+MEMO = DiligenceMemo(
+    overview="Acme Corp. sells industrial widgets.",
+    key_risks=["Single-supplier dependence."],
+    open_questions=["Confirm whether debt covenants exist."],
+    recommendation="Review supplier contracts first.",
+)
 
 
 class Rig:

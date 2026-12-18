@@ -66,3 +66,12 @@ class Reranker(Protocol):
     def rerank(
         self, query: str, candidates: list[ScoredChunk], top_n: int
     ) -> list[ScoredChunk]: ...
+
+
+class ResultCache(Protocol):
+    """String values by key (the result cache, `core.cache`). Implementations treat their own
+    storage failures as a miss: a broken cache must never fail a request."""
+
+    def get(self, key: str) -> str | None: ...
+
+    def put(self, key: str, value: str) -> None: ...

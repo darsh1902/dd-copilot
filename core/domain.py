@@ -16,13 +16,17 @@ class Page(BaseModel):
 
 
 class Filing(BaseModel):
-    """One filing (e.g. a 10-K) with its identifying metadata and extracted pages."""
+    """One filing (e.g. a 10-K) with its identifying metadata and extracted pages.
+
+    An HTML filing has no page numbers: it is one `Page` with `paginated` False, and its chunks
+    carry no page range (citations point to the Item instead)."""
 
     ticker: str
     company: str
     form: str
     fiscal_year: int
     pages: list[Page]
+    paginated: bool = True
 
 
 class Document(BaseModel):
@@ -40,9 +44,13 @@ class Chunk(BaseModel):
     form: str
     fiscal_year: int
     item: str
-    page_start: int
-    page_end: int
+    page_start: int | None  # None for filings without page numbers (EDGAR HTML)
+    page_end: int | None
     text: str
+
+    @property
+    def paginated(self) -> bool:
+        return self.page_start is not None and self.page_end is not None
 
 
 class ScoredChunk(BaseModel):

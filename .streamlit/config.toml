@@ -1,0 +1,7 @@
+# Streamlit settings for ui/app.py (read from the working directory: run Streamlit from the repo
+# root; the Docker image copies this file to /app/.streamlit).
+[server]
+maxUploadSize = 30  # MB, the same limit as the API's MAX_UPLOAD_MB
+
+[browser]
+gatherUsageStats = false

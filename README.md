@@ -1,12 +1,85 @@
 # AI Due Diligence Co-Pilot
 
-An AI co-pilot that answers due-diligence questions over a corpus of SEC filings (several years of
-10-Ks for a few companies). It produces a company snapshot, categorized risk flags, cited Q&A, and
-a one-page diligence memo. Every quote the model returns is checked against the cited chunk
-before it is shown.
+An AI co-pilot that answers due-diligence questions over SEC 10-K filings. It produces a company
+snapshot, categorized risk flags, cited Q&A, and a one-page diligence memo. Every quote the
+model returns is checked against the filing text it cites before it is shown; claims whose
+quotes don't check out are flagged, never presented as fact. Any company's 10-K works: find it
+on SEC EDGAR, save it as a PDF and upload it.
 
-> Status: Phase 4 done: a hand-labeled golden set and an ablation study (see
-> [Evaluation](#evaluation)). Phase 5 (API, UI, Docker, CI) is next.
+> Status: all five phases done: retrieval and verified answering, a hand-labeled evaluation
+> (see [Evaluation](#evaluation)), and an API, UI, Docker setup and CI.
+
+> **Demo GIF: placeholder.** Record `docs/demo.gif` (upload a 10-K, Analyze, open a ✓
+> citation, ask a question), then replace this note with `![Demo](docs/demo.gif)`.
+
+## Quickstart
+
+**Docker** (API, UI and Qdrant):
+```bash
+cp .env.example .env    # set OPENAI_API_KEY
+docker compose up --build                                       # UI on http://localhost:8501
+docker compose run --rm api python scripts/ingest_corpus.py     # optional: index data/corpus/*.pdf
+```
+The API waits for Qdrant to be healthy, and the UI for the API. Secrets are read from `.env` at
+runtime and never copied into the image; the UI container gets none. Qdrant's data lives in the
+`qdrant_data` volume, and `./data` (corpus, BM25 index, caches) is mounted into the API. If ports
+8501 or 8000 are taken: `UI_PORT=8502 API_PORT=8001 docker compose up --build`.
+
+**Local** (Python 3.11+):
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env                 # set OPENAI_API_KEY
+docker compose up -d qdrant          # vector DB on :6333
+uvicorn api.main:app --reload        # API on http://localhost:8000, docs at /docs
+streamlit run ui/app.py              # UI on http://localhost:8501 (another terminal)
+```
+
+## Try any company
+1. In the sidebar, **Find a 10-K** opens SEC EDGAR's full-text search
+   (https://www.sec.gov/search-filings) in a new tab. Find the company's latest 10-K and save
+   it as a PDF (the browser's Print > Save as PDF works on the HTML filing).
+2. Under **Upload your own PDF**, upload it. Name it `TICKER_YEAR_FORM.pdf`
+   (e.g. `GOOGL_2026_10K.pdf`) or fill in the ticker and fiscal year. PDF only, up to 30 MB and
+   500 pages; Streamlit's upload limit matches the API's (`.streamlit/config.toml`).
+3. The filing is parsed, chunked, embedded and indexed, then selected. Click **Analyze**, or ask
+   questions in the Ask tab.
+
+## Architecture
+```mermaid
+flowchart LR
+    user([Analyst]) --> ui["Streamlit UI<br/>ui/app.py"]
+    ui -- "HTTP + X-Session-ID" --> api["FastAPI<br/>validation, rate limits,<br/>token budget"]
+    api --> ingest["Ingest pipeline<br/>parse, chunk, embed, upsert"]
+    api --> answer["Answer pipeline<br/>filters, retrieve,<br/>generate, verify"]
+    api --> agents["Agents<br/>snapshot, risk flags, memo"]
+    answer --> retriever["Retriever<br/>dense, BM25, RRF, rerank"]
+    agents --> retriever
+    answer --> verify["Citation verifier"]
+    agents --> verify
+    subgraph ports["Ports in core/ports.py, adapters in adapters/"]
+        llm["LLMClient: OpenAI Responses API"]
+        emb["Embedder: OpenAI embeddings"]
+        vs["VectorStore: Qdrant"]
+        kw["KeywordIndex: BM25 file"]
+        rr["Reranker: cross-encoder (optional)"]
+        cache["ResultCache: SQLite"]
+    end
+    ingest --> emb
+    ingest --> vs
+    ingest --> kw
+    retriever --> emb
+    retriever --> vs
+    retriever --> kw
+    retriever --> rr
+    answer --> llm
+    agents --> llm
+    answer --> cache
+    agents --> cache
+```
+`core/` holds the business logic and depends only on the ports; `core/container.py` (the
+composition root) is the only place that builds vendor clients. The API and UI hold no business
+logic: the UI calls only the API.
 
 ## Design decisions
 - **RAG is the main path.** Filings are split into section-aware chunks (by 10-K Item) and
@@ -54,8 +127,10 @@ before it is shown.
   and 7. The risk agent runs one sub-query per risk category over Items 1A, 3 and 7A. Both
   verify their citations, and a risk flag is `verified` only if all its quotes are. The memo
   agent writes from the verified findings only and lists unverified risks as open questions.
-  Prompts are versioned files in `prompts/` (`answer_v1.md`, `snapshot_v1.md`, `risks_v1.md`,
-  `memo_v1.md`).
+  Prompts are versioned files in `prompts/` (`answer_v1.md`, `snapshot_v2.md`, `risks_v1.md`,
+  `memo_v1.md`). `PROMPT_VERSION` sets the default and `PROMPT_VERSIONS` pins single prompts;
+  `snapshot_v2` returns "Not named in the filing" when a filing names no specific customers or
+  competitors, instead of a generic description.
 - **Prompt-injection defense.** Filing text is untrusted. It reaches the model only inside
   `<context>`, one `<chunk>` element per excerpt, and every prompt says to treat that block as
   data, not instructions. Text in a chunk that would open or close a `<context>` or `<chunk>`
@@ -70,15 +145,19 @@ before it is shown.
   chunks the vector store does not already hold, so an unchanged filing costs nothing and an
   interrupted run resumes. Chunks the chunker no longer produces are deleted from both indexes.
 - **Ports and adapters.** Business logic depends on interfaces in `core/ports.py` (`LLMClient`,
-  `Embedder`, `VectorStore`, `KeywordIndex`, `Reranker`). Vendor code lives in `adapters/`, and
+  `Embedder`, `VectorStore`, `KeywordIndex`, `Reranker`, `ResultCache`). Vendor code lives in `adapters/`, and
   only `core/container.py` builds vendor clients. Errors are typed (`core/errors.py`) so callers
   never handle OpenAI or PyMuPDF exceptions directly.
 - **Verified citations.** `core/verify.py` checks each quote against the chunk it cites: the
   chunk must exist, the cited page must be inside the chunk, and the quote must match the chunk
   text exactly or, after normalizing whitespace and case, with a `difflib` similarity of at least
-  0.90 against the best-aligned passage. Quotes under 6 words are rejected as `too_short`,
-  because short fragments match too many chunks to count as evidence. A risk flag is marked
-  verified only if all of its citations pass.
+  0.90 against the best-aligned passage. Numbers must be exact: a fuzzy match whose quote has
+  a number the chunk lacks fails as `number_mismatch`. For table rows, which PDF extraction
+  scatters one cell per line, a quote with numbers also passes as `numeric` when all its numbers
+  appear in the chunk in the same order and close together (ignoring `$`, `%`, thousands
+  separators and line breaks), and at least 80% of its words appear in the chunk. Quotes under
+  6 words are rejected as `too_short`, because short fragments match too many chunks to count
+  as evidence. A risk flag is marked verified only if all of its citations pass.
 - **Fakes over mocks.** `tests/fakes.py` has an in-memory fake for every port, so unit tests never
   touch the network.
 - **Prompt caching.** Each agent's system prompt goes in `instructions` and is identical on
@@ -105,21 +184,18 @@ before it is shown.
 - [0004: Reciprocal Rank Fusion for hybrid retrieval](docs/adr/0004-rrf-fusion.md)
 - [0005: Local cross-encoder reranking](docs/adr/0005-cross-encoder-reranking.md)
 
-## Setup
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env   # then set OPENAI_API_KEY
-```
-The default (`dense`) and `hybrid` modes need nothing more. The cross-encoder (`hybrid_rerank`,
+## Setup details
+The default (`dense`) and `hybrid` modes need only `pip install -e ".[dev]"`. The cross-encoder (`hybrid_rerank`,
 and the ablation, which compares all modes) needs the optional `rerank` extra, which installs
 `sentence-transformers` and PyTorch: `pip install -e ".[dev,rerank]"`. Without it, asking for
 `hybrid_rerank` fails with an error naming that command. On macOS the default torch wheel is
 CPU/MPS only. On Linux, install the CPU-only wheel first to avoid several GB of CUDA libraries:
-`pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+`pip install torch --index-url https://download.pytorch.org/whl/cpu`. The Docker image has no
+`rerank` extra.
 
-Put filings in `data/corpus/` (gitignored), named `TICKER_YEAR_FORM.pdf`, e.g. `AAPL_2026_10K.pdf`.
-Ticker, fiscal year and form come from the filename; the company name comes from the cover page.
+Put your own PDFs in `data/corpus/` (gitignored), named `TICKER_YEAR_FORM.pdf`, e.g.
+`AAPL_2026_10K.pdf`. Ticker, fiscal year and form come from the filename; the company name comes
+from the cover page.
 
 ## Ingestion
 ```bash
@@ -153,6 +229,50 @@ python scripts/analyze.py MSFT 2026 --memo-out memo.md
 verifier's outcome, the chunks the model saw (with their rank before reranking), stage
 latencies, tokens and estimated cost. The first rerank in a process downloads the reranker
 model (about 1.1 GB, once) and loads it (about 1 s).
+
+## API and UI
+Start them as in the [Quickstart](#quickstart). OpenAPI docs: http://localhost:8000/docs.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Status, model, retrieval mode, prompt versions, number of indexed filings |
+| `GET /filings` | The indexed filings (ticker, company, form, fiscal year) |
+| `POST /ask` | `{"question": ..., "ticker"?, "fiscal_year"?, "items"?}`: answer, citations with verification results, retrieved chunks, retrieval debug rows, usage |
+| `POST /analyze/{ticker}/{year}` | Company snapshot, risk flags (high severity first) and memo, with verified citations |
+| `GET /memo/{ticker}/{year}` | The memo only; served from the result cache after `/analyze` |
+| `POST /ingest` | JSON `{"files"?: ["AAPL_2026_10K.pdf"]}`: ingest from `CORPUS_DIR` (all PDFs if omitted). Or multipart upload: `file` plus optional `ticker`, `fiscal_year`, `form` (else read from a `TICKER_YEAR_FORM.pdf` name) |
+
+- **Validation**: request bodies reject unknown fields; tickers, years, Items and file names are
+  checked; questions are 3 to 1,000 characters. Unknown filings return 404.
+- **Token budget**: each request may spend at most `REQUEST_TOKEN_BUDGET` LLM tokens (default
+  60,000; a measured full analysis used about 31k). The check runs before each model call (estimated input plus what the request has
+  already spent), so an over-budget call is never made; the response is 422 `budget_exceeded`.
+- **Uploads**: PDF only (checked by content, not by the client's content type), at most
+  `MAX_UPLOAD_MB` (30) and `MAX_UPLOAD_PAGES` (500): over the size limit is 413, not a PDF is
+  415, too many pages is 422. An upload is indexed (not saved to the corpus folder) and
+  replaces any indexed filing with the same ticker, year and form.
+  `curl -F file=@AAPL_2026_10K.pdf http://localhost:8000/ingest`
+- **Rate limits** (slowapi, in memory): per UI session, from the `X-Session-ID` header the UI
+  sends (per client IP without one). Behind Docker every UI request comes from the UI
+  container's IP, so the IP alone would make all visitors share one limit. `/ask` 30/min,
+  `/analyze` and `/memo` 6/min combined, `/ingest` 2/min, plus a per-IP cap of 120/min on
+  each, so a client cannot dodge the
+  limits by sending a new session ID each time. Over a limit: 429 `rate_limited`.
+- **Result cache**: model outputs are cached in SQLite (`data/cache/results.sqlite`), keyed by
+  question (or agent task), filters, retrieved chunk IDs, prompt version and text hash,
+  reasoning effort and model. Re-ingesting changed text or editing a prompt changes the key, so
+  nothing stale is served. Citations are re-verified on every hit. Responses carry `cached`.
+- **Errors** come back as `{"error": code, "detail": message}`: 404 for an unknown filing or
+  ticker, 502 when the model call fails, 503 when OpenAI is not configured or Qdrant cannot be
+  reached.
+
+The UI calls only the API (`DD_API_URL`, default `http://localhost:8000`). Upload a filing or
+pick an indexed one in the sidebar and click **Analyze** to fill the Snapshot, Risk Flags and Memo tabs. Ask questions
+in the Ask tab, either about the selected filing or letting the app infer company and year.
+Each citation shows ✓ or ✗ and expands to its source chunk. **Retrieval debug** shows each
+chunk's rank and score at every stage (dense, BM25, RRF, and before and after rerank in
+`hybrid_rerank` mode), stage latencies and the trace ID. The sidebar keeps a running cost for
+the session.
 
 ## Evaluation
 Full results: [evals/results.md](evals/results.md). How the golden set is built and checked:
@@ -231,8 +351,38 @@ python evals/run_ablation.py      # retrieval for all modes, answers, judge, lon
 python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM calls
 ```
 
+## Limitations and future work
+- **Uploads are shared.** Everything indexed is visible to every visitor,
+  and an upload replaces an indexed filing with the same ticker, year and form. Uploads are not
+  saved to `data/corpus/`, so `ingest_corpus.py` and the long-context baseline don't see them.
+  Per-user workspaces would fix both.
+- **Some table citations still fail verification.** Numeric matching accepts a table row whose
+  numbers appear in order near each other, but a quote that mixes cells from different rows or
+  reorders columns still fails (it is shown as unverified, never as fact).
+- **Cross-company answers sometimes miss a company.** Per-company search covers 9 of 12
+  company-question pairs in the evaluation; the rest lack a relevant chunk for one company.
+- **The judge uses the same model** as the answers, so it may favor that model's phrasing. A
+  different judge model, or human grading of a sample, would check it.
+- **Guard rails, not measurements:** the upload limits (30 MB, 500 pages), the rate limits and
+  the 6-per-minute analysis limit are reasonable defaults, not tuned on traffic. Only the token
+  budget (60k) rests on a measurement (a full analysis used about 31k).
+- **Getting a filing takes a manual step**: find it on EDGAR and save it as a PDF. Ingesting
+  EDGAR's HTML directly would remove the print-to-PDF step. The HTML text extractor and
+  page-less citations (cited by Item) are already in `core/html_text.py` and tested, but no
+  endpoint uses them now.
+- **Rate limits live in process memory** and reset on restart. Several API replicas would need
+  a shared store (slowapi supports Redis). There is no authentication: don't expose the API
+  publicly as it is.
+- **Dependencies are not locked.** The Docker image installed PyMuPDF 2.3 where the local venv
+  had 2.2, and one MSFT chunk's text came out differently. A lock file (pip-tools or uv) would
+  make ingestion reproducible.
+- Not done yet: Langfuse tracing export, an LLM fallback for filter extraction, the demo GIF.
+
 ## Development
+CI (`.github/workflows/ci.yml`) runs ruff, mypy and pytest on Python 3.11 and 3.12 on every push
+and pull request. No API key is needed: the tests use fakes for OpenAI and Qdrant.
 ```bash
 pytest -q
-ruff check . && mypy core adapters evals tests scripts
+ruff check . && ruff format --check .
+mypy core adapters api ui evals tests scripts
 ```

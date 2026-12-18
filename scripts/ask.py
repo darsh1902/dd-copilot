@@ -127,7 +127,12 @@ def print_result(result: AnswerResult, show_chunks: bool) -> None:
         fused_rank[h.chunk.chunk_id] = seen[group]
     for n, hit in enumerate(result.retrieval.chunks, start=1):
         ch = hit.chunk
-        pages = f"p. {ch.page_start}" + (f"-{ch.page_end}" if ch.page_end != ch.page_start else "")
+        if not ch.paginated:
+            pages = f"Item {ch.item}"
+        else:
+            pages = f"p. {ch.page_start}" + (
+                f"-{ch.page_end}" if ch.page_end != ch.page_start else ""
+            )
         before = fused_rank.get(ch.chunk_id) if reranked else None
         rank = f"; was #{before}" if before else ""
         print(

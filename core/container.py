@@ -16,14 +16,24 @@ from adapters.cross_encoder_reranker import INSTALL_HINT, CrossEncoderReranker, 
 from adapters.openai_embedder import OpenAIEmbedder
 from adapters.openai_llm import OpenAILLMClient
 from adapters.qdrant_store import QdrantVectorStore
+from adapters.sqlite_cache import SQLiteResultCache
 from core.agents import Agents
+from core.budget import BudgetedLLMClient
+from core.cache import LLMResultCache
 from core.config import Settings, get_settings
 from core.errors import ConfigurationError
 from core.judge import AnswerJudge
 from core.pipelines.answer_pipeline import AnswerPipeline
 from core.pipelines.ingest_pipeline import IngestPipeline
 from core.pipelines.long_context_pipeline import LongContextPipeline
-from core.ports import Embedder, KeywordIndex, LLMClient, Reranker, VectorStore
+from core.ports import (
+    Embedder,
+    KeywordIndex,
+    LLMClient,
+    Reranker,
+    ResultCache,
+    VectorStore,
+)
 from core.prompts import PromptLibrary
 from core.retrieval import RERANK_MODES, RetrievalConfig, Retriever
 
@@ -48,8 +58,24 @@ class Container:
         return build_openai_client(self.settings)
 
     @cached_property
-    def llm(self) -> LLMClient:
+    def llm_adapter(self) -> LLMClient:
         return OpenAILLMClient(self.settings, self.openai)
+
+    @cached_property
+    def llm(self) -> LLMClient:
+        """The adapter behind the per-request token budget (a no-op outside the API)."""
+        return BudgetedLLMClient(self.llm_adapter, tokenizer_model=self.settings.model_name)
+
+    @cached_property
+    def result_cache(self) -> ResultCache:
+        return SQLiteResultCache(Path(self.settings.result_cache_path))
+
+    @cached_property
+    def llm_cache(self) -> LLMResultCache | None:
+        """None when RESULT_CACHE_ENABLED is false."""
+        if not self.settings.result_cache_enabled:
+            return None
+        return LLMResultCache(self.result_cache, namespace=self.settings.model_name)
 
     @cached_property
     def embedder(self) -> Embedder:
@@ -79,7 +105,8 @@ class Container:
 
     @cached_property
     def prompts(self) -> PromptLibrary:
-        return PromptLibrary(Path(self.settings.prompts_dir), self.settings.prompt_version)
+        s = self.settings
+        return PromptLibrary(Path(s.prompts_dir), s.prompt_version, s.prompt_versions)
 
     @cached_property
     def retriever(self) -> Retriever:
@@ -112,6 +139,7 @@ class Container:
             keyword_index=self.keyword_index,
             prompts=self.prompts,
             effort=self.settings.reasoning_effort_extraction,
+            cache=self.llm_cache,
         )
 
     @cached_property
@@ -141,6 +169,7 @@ class Container:
             prompts=self.prompts,
             extraction_effort=self.settings.reasoning_effort_extraction,
             analysis_effort=self.settings.reasoning_effort_analysis,
+            cache=self.llm_cache,
         )
 
     @cached_property

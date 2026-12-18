@@ -1,4 +1,12 @@
-# Phase 2: only the vector database. The api and ui services are added in Phase 5.
+# The full stack: Qdrant, the API and the UI.
+#
+#   docker compose up --build                                   # http://localhost:8501
+#   UI_PORT=8502 API_PORT=8001 docker compose up --build        # if those ports are taken
+#   docker compose run --rm api python scripts/ingest_corpus.py # one-time: index data/corpus/
+#
+# Secrets come from .env at runtime (env_file); they are never baked into the image, and the
+# UI container gets none. ./data is mounted into the API: the corpus PDFs, the BM25 index, the
+# result cache. Qdrant keeps its vectors in the qdrant_data volume.
 services:
   qdrant:
     # Pinned to match qdrant-client 1.20.x (the client warns when major/minor versions differ).
@@ -8,6 +16,61 @@ services:
       - "6334:6334"   # gRPC
     volumes:
       - qdrant_data:/qdrant/storage
+    healthcheck:
+      # The image has no curl or wget: ask /readyz over bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333
+          && printf "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
+          && grep -q "200 OK" <&3'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  api:
+    build: .
+    image: dd-copilot:latest
+    env_file: .env
+    environment:
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  ui:
+    image: dd-copilot:latest
+    command:
+      - streamlit
+      - run
+      - ui/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --browser.gatherUsageStats=false
+    environment:
+      DD_API_URL: http://api:8000
+    ports:
+      - "${UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

@@ -8,6 +8,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from core.domain import ReasoningEffort
 from core.retrieval import RetrievalMode
 
+# Prompts on a newer version than PROMPT_VERSION. snapshot_v2: "Not named in the filing"
+# instead of generic descriptions of customers and competitors.
+DEFAULT_PROMPT_VERSIONS: dict[str, str] = {"snapshot": "v2"}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -53,9 +57,11 @@ class Settings(BaseSettings):
     reranker_max_length: int = Field(default=512, ge=16)  # tokens per (query, chunk) pair
     reranker_batch_size: int = Field(default=16, ge=1)
 
-    # Versioned prompt files: prompts/<name>_<version>.md
+    # Versioned prompt files: prompts/<name>_<version>.md. Every prompt uses PROMPT_VERSION
+    # unless PROMPT_VERSIONS (JSON, e.g. {"snapshot": "v2"}) pins it to another version.
     prompts_dir: str = "prompts"
     prompt_version: str = "v1"
+    prompt_versions: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_PROMPT_VERSIONS))
 
     reasoning_effort_extraction: ReasoningEffort = "low"
     reasoning_effort_analysis: ReasoningEffort = "medium"
@@ -68,6 +74,27 @@ class Settings(BaseSettings):
     cached_input_cost_per_mtok: float | None = Field(default=None, ge=0)
     output_cost_per_mtok: float | None = Field(default=None, ge=0)
     embedding_cost_per_mtok: float | None = Field(default=None, ge=0)
+
+    # Result cache (core/cache.py): LLM outputs keyed by question, filters, retrieved chunk IDs
+    # and prompt version. The ablation turns it off so it measures real calls.
+    result_cache_enabled: bool = True
+    result_cache_path: str = "data/cache/results.sqlite"
+
+    # API (api/main.py). The token budget caps the LLM tokens (input + output) one request may
+    # spend; it is checked before each LLM call. A measured full analysis (snapshot, risks,
+    # memo) used about 31k tokens. Rate limits use the `limits` syntax, per
+    # client IP; /analyze and /memo share one limit.
+    corpus_dir: str = "data/corpus"
+    request_token_budget: int = Field(default=60_000, ge=1)
+    rate_limit_ask: str = "30/minute"
+    rate_limit_analyze: str = "6/minute"
+    rate_limit_ingest: str = "2/minute"
+    # Limits are per UI session (X-Session-ID header), else per IP. This per-IP cap on each
+    # endpoint backs them up, since a client could send a new session ID with every request.
+    rate_limit_per_ip: str = "120/minute"
+    # PDF uploads to POST /ingest: largest file, and most pages, accepted.
+    max_upload_mb: float = Field(default=30.0, gt=0)
+    max_upload_pages: int = Field(default=500, ge=1)
 
     @property
     def chunk_overlap_tokens(self) -> int:
