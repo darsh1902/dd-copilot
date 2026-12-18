@@ -26,6 +26,7 @@ from core.domain import Filters
 from core.errors import CopilotError
 from core.log_config import configure_logging
 from core.pipelines.answer_pipeline import AnswerResult
+from core.retrieval import RETRIEVAL_MODES
 from core.tracing import format_usage
 
 STATUS_LABEL = {
@@ -44,7 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ticker", help="only this company (e.g. AAPL)")
     parser.add_argument("--year", type=int, help="only this fiscal year (e.g. 2026)")
     parser.add_argument("--item", action="append", help="only this 10-K Item (repeatable: 1A)")
-    parser.add_argument("--mode", choices=["dense", "hybrid", "hybrid_rerank"])
+    parser.add_argument("--mode", choices=RETRIEVAL_MODES)
     parser.add_argument("--top-n", type=int, help="chunks given to the model (default 8)")
     parser.add_argument("--show-chunks", action="store_true", help="print each chunk's text")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
@@ -84,6 +85,8 @@ def print_result(result: AnswerResult, show_chunks: bool) -> None:
         f"Retrieval: {result.retrieval.mode}, {len(result.retrieval.chunks)} chunk(s) "
         f"to the model, prompt {result.prompt_id}"
     )
+    if result.companies:
+        print(f"Searched each company separately: {', '.join(result.companies)}")
     print()
     print(f"Answer [{STATUS_LABEL[result.status]}]")
     print(wrap(result.answer.answer))
@@ -115,7 +118,13 @@ def print_result(result: AnswerResult, show_chunks: bool) -> None:
     )
     if not result.retrieval.chunks:
         print("  (none: nothing matched the question and filters)")
-    fused_rank = {h.chunk.chunk_id: i for i, h in enumerate(result.retrieval.fused, start=1)}
+    # Rank in the fused list before reranking (within its company, for a per-company search).
+    fused_rank: dict[str, int] = {}
+    seen: dict[str, int] = {}
+    for h in result.retrieval.fused:
+        group = h.chunk.ticker if result.companies else ""
+        seen[group] = seen.get(group, 0) + 1
+        fused_rank[h.chunk.chunk_id] = seen[group]
     for n, hit in enumerate(result.retrieval.chunks, start=1):
         ch = hit.chunk
         pages = f"p. {ch.page_start}" + (f"-{ch.page_end}" if ch.page_end != ch.page_start else "")

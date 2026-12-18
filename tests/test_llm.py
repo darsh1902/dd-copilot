@@ -8,7 +8,7 @@ import structlog
 from openai import APITimeoutError, BadRequestError, InternalServerError, OpenAI, RateLimitError
 from pydantic import SecretStr
 
-from adapters.openai_llm import OpenAILLMClient, estimate_cost
+from adapters.openai_llm import OpenAILLMClient, build_input, estimate_cost
 from core.config import Settings
 from core.errors import EmptyResponseError, LLMError
 from core.ports import LLMClient
@@ -55,6 +55,33 @@ def test_sends_system_as_instructions_and_returns_parsed_output() -> None:
     assert kwargs["reasoning"] == {"effort": "low"}
     assert kwargs["text_format"] is Answer
     assert kwargs["timeout"] == 120.0
+
+
+def test_prefix_is_a_separate_block_ending_in_a_cache_breakpoint() -> None:
+    fake = FakeOpenAI(FakeParsedResponse(ANSWER))
+    adapter(fake).parse(
+        system="sys", user="Question: q?", schema=Answer, effort="low", prefix="<context>doc"
+    )
+    [kwargs] = fake.responses.calls
+    assert kwargs["instructions"] == "sys"
+    assert kwargs["input"] == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_text",
+                    "text": "<context>doc",
+                    "prompt_cache_breakpoint": {"mode": "explicit"},
+                },
+                {"type": "input_text", "text": "Question: q?"},
+            ],
+        }
+    ]
+
+
+def test_no_prefix_sends_plain_text_without_breakpoints() -> None:
+    assert build_input("question") == "question"
+    assert build_input("question", prefix="") == "question"
 
 
 def test_tracks_usage_totals() -> None:

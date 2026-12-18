@@ -1,12 +1,12 @@
 """Application settings, loaded from the environment (and `.env`) via pydantic-settings."""
 
 from functools import lru_cache
-from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.domain import ReasoningEffort
+from core.retrieval import RetrievalMode
 
 
 class Settings(BaseSettings):
@@ -39,8 +39,10 @@ class Settings(BaseSettings):
 
     # Retrieval (see docs/adr/0004-rrf-fusion.md and 0005-cross-encoder-reranking.md).
     # dense: dense top-n. hybrid: dense + BM25 fused with RRF, top-n. hybrid_rerank: RRF
-    # candidates reranked by the cross-encoder, top-n. The ablation compares all three.
-    retrieval_mode: Literal["dense", "hybrid", "hybrid_rerank"] = "hybrid_rerank"
+    # candidates reranked by the cross-encoder (first 512 tokens of each chunk), top-n; needs
+    # the "rerank" extra. The ablation compares all three. Default: the highest Recall@8 in the
+    # ablation (see ADR 0005).
+    retrieval_mode: RetrievalMode = "dense"
     dense_k: int = Field(default=50, ge=1)
     bm25_k: int = Field(default=50, ge=1)
     rrf_k: int = Field(default=60, ge=1)

@@ -3,8 +3,10 @@
 Depends on the `LLMClient` and `KeywordIndex` ports and on `core.retrieval.Retriever`.
 
 1. Filters: if the caller gives none, ticker and fiscal year are inferred from the question
-   with rules (`core.filters`), matched against the filings the index holds.
-2. Retrieve: hybrid retrieval with reranking (by default); the top chunks become the context.
+   with rules (`core.filters`), matched against the filings the index holds. Unless the filters
+   fix one ticker, a question about several companies (two or more named, or "compare",
+   "all three", ...) is searched once per company (`core.filters.search_companies`).
+2. Retrieve: the configured retrieval mode; the top chunks become the context.
    If nothing is retrieved, the answer is "not found" and the model is not called.
 3. Generate: the model answers from the `<context>` block only, citing chunk_ids.
 4. Verify: every citation is checked against the chunk it cites (`core.verify`). The answer's
@@ -20,7 +22,7 @@ import structlog
 from pydantic import BaseModel
 
 from core.domain import Filters, ReasoningEffort
-from core.filters import infer_filters
+from core.filters import infer_filters, search_companies
 from core.ports import KeywordIndex, LLMClient
 from core.prompts import PromptLibrary, render_context, user_message
 from core.retrieval import RetrievalResult, Retriever
@@ -38,6 +40,7 @@ class AnswerResult(BaseModel):
     question: str
     filters: Filters | None
     filter_source: FilterSource
+    companies: list[str]  # tickers searched one at a time; empty for one global search
     answer: Answer
     status: AnswerStatus
     checks: list[CitationCheck]
@@ -79,14 +82,18 @@ class AnswerPipeline:
         prompt = self.prompts.get("answer")
         with start_trace("answer") as trace:
             source: FilterSource = "caller"
-            if filters is None:
-                with trace.stage("filters") as info:
-                    filters = infer_filters(question, self.keyword_index.catalog())
-                    info["ticker"] = filters.ticker if filters else None
-                    info["fiscal_year"] = filters.fiscal_year if filters else None
-                source = "inferred" if filters else "none"
+            with trace.stage("filters") as info:
+                catalog = self.keyword_index.catalog()
+                if filters is None:
+                    filters = infer_filters(question, catalog)
+                    source = "inferred" if filters else "none"
+                companies = search_companies(question, filters, catalog)
+                info["source"] = source
+                info["ticker"] = filters.ticker if filters else None
+                info["fiscal_year"] = filters.fiscal_year if filters else None
+                info["companies"] = ",".join(companies) or None
 
-            retrieval = self.retriever.retrieve(question, filters)
+            retrieval = self.retriever.retrieve(question, filters, companies=companies)
             chunks = [h.chunk for h in retrieval.chunks]
 
             if not chunks:
@@ -119,6 +126,7 @@ class AnswerPipeline:
                 question=question,
                 filters=filters,
                 filter_source=source,
+                companies=retrieval.companies,
                 answer=answer,
                 status=status,
                 checks=checks,

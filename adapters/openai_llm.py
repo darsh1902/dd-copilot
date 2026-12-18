@@ -5,6 +5,13 @@ line per call with token usage and estimated cost. Usage is also added to the cu
 (`core.tracing`), if one is open. OpenAI exceptions never leave this module:
 they are wrapped in `LLMError`.
 
+Prompt caching: OpenAI places one cache breakpoint by itself (an "implicit" one), and a later
+call only reuses a prefix that ends at a breakpoint. When the caller passes a `prefix` (a whole
+filing, repeated across questions), it is sent as its own content block marked with an explicit
+`prompt_cache_breakpoint`, so a different question about the same filing still reads the
+filing from the cache. Without that mark, the long-context baseline got no cache hits between
+questions within a run (evals/results.md, v1 run).
+
 The log line's call label comes from structlog contextvars, so the port stays vendor- and
 logging-neutral. Callers bind it like this:
 
@@ -18,7 +25,12 @@ from typing import TypeVar
 
 import structlog
 from openai import OpenAI, OpenAIError
-from openai.types.responses import ResponseUsage
+from openai.types.responses import (
+    EasyInputMessageParam,
+    ResponseInputParam,
+    ResponseInputTextParam,
+    ResponseUsage,
+)
 from openai.types.shared_params import Reasoning
 from pydantic import BaseModel
 
@@ -68,6 +80,21 @@ def estimate_cost(usage: ResponseUsage, settings: Settings) -> float | None:
     ) / 1_000_000
 
 
+def build_input(user: str, prefix: str = "") -> str | ResponseInputParam:
+    """The Responses API `input`: the user text as is, or, with a prefix, one user message of
+    two text blocks (`prefix`, then `user`) with a cache breakpoint at the end of the prefix."""
+    if not prefix:
+        return user
+    cached: ResponseInputTextParam = {
+        "type": "input_text",
+        "text": prefix,
+        "prompt_cache_breakpoint": {"mode": "explicit"},
+    }
+    rest: ResponseInputTextParam = {"type": "input_text", "text": user}
+    message: EasyInputMessageParam = {"role": "user", "content": [cached, rest]}
+    return [message]
+
+
 class OpenAILLMClient:
     """Implements `core.ports.LLMClient`. Built only by `core.container`."""
 
@@ -76,11 +103,20 @@ class OpenAILLMClient:
         self.client = client
         self.totals = UsageTotals()
 
-    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T:
+    def parse(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[T],
+        effort: ReasoningEffort,
+        prefix: str = "",
+    ) -> T:
         """Call the model with a Pydantic output schema and return the parsed object.
 
         `system` goes first as `instructions` and should be identical across calls so prompt
         caching applies; `user` carries the question and any `<context>`-wrapped chunks.
+        `prefix`, if given, comes before `user` and is marked as a reusable cache prefix.
         """
         # Typed as the SDK's TypedDict so mypy checks our ReasoningEffort against the SDK's
         # (tenacity passes kwargs through untyped, so the call below would not check it).
@@ -92,7 +128,7 @@ class OpenAILLMClient:
                 self.client.responses.parse,
                 model=self.settings.model_name,
                 instructions=system,
-                input=user,
+                input=build_input(user, prefix),
                 text_format=schema,
                 reasoning=reasoning,
                 timeout=self.settings.request_timeout_s,

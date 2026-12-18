@@ -3,11 +3,13 @@
 The real model is never loaded here (it would need a 1 GB download and torch inference).
 """
 
+import builtins
 from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
-from adapters.cross_encoder_reranker import CrossEncoderReranker
+from adapters.cross_encoder_reranker import CrossEncoderReranker, reranker_available
 from core.domain import ScoredChunk
 from core.errors import RetrievalError
 from core.ports import Reranker
@@ -77,3 +79,21 @@ def test_wrong_number_of_scores_is_an_error() -> None:
 def test_model_is_not_loaded_at_construction() -> None:
     lazy = CrossEncoderReranker("not-a-real/model")
     assert lazy._scorer is None  # loading happens on the first rerank
+
+
+def test_missing_rerank_extra_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_import = builtins.__import__
+
+    def no_sentence_transformers(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.startswith("sentence_transformers"):
+            raise ImportError(f"No module named {name!r}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_sentence_transformers)
+    with pytest.raises(RetrievalError, match=r'pip install -e "\.\[rerank\]"'):
+        CrossEncoderReranker("some/model").rerank("q", candidates("a"), top_n=1)
+
+
+def test_reranker_available_checks_without_importing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    assert reranker_available() is False

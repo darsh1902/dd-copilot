@@ -6,7 +6,9 @@ Each non-empty PDF page becomes one context entry: a `Chunk` whose page range is
 The model therefore gets the same answer prompt, `<context>` layout, `Answer` schema and citation
 verifier as the RAG path, so the only thing the ablation varies is what goes into `<context>`.
 The filing comes first in the user message and the question last, so repeated questions about the
-same filing share a long prompt prefix that OpenAI's prompt caching can reuse.
+same filing share a long prompt prefix. That alone is not enough for a cache hit: the filing is
+passed as the `prefix` of `LLMClient.parse`, which marks where it ends, so the next question
+about the same filing can read it from the cache (see adapters/openai_llm.py).
 """
 
 from dataclasses import replace
@@ -18,7 +20,7 @@ from core.domain import Chunk, Filing, ReasoningEffort
 from core.errors import DocumentTooLargeError
 from core.pipelines.answer_pipeline import NOT_FOUND, AnswerStatus, answer_status
 from core.ports import LLMClient
-from core.prompts import PromptLibrary, render_context, user_message
+from core.prompts import PromptLibrary, render_context, user_message_parts
 from core.schemas import Answer
 from core.tokens import count_tokens
 from core.tracing import StageEvent, Usage, start_trace
@@ -89,11 +91,13 @@ class LongContextPipeline:
                 trace.stage("generate", prompt=prompt.id, pages=len(chunks), tokens=tokens) as info,
                 structlog.contextvars.bound_contextvars(call="long_context", prompt=prompt.id),
             ):
+                document, request = user_message_parts(context, f"Question: {question}")
                 answer = self.llm.parse(
                     system=prompt.text,
-                    user=user_message(context, f"Question: {question}"),
+                    user=request,
                     schema=Answer,
                     effort=self.effort,
+                    prefix=document,
                 )
                 info["found"] = answer.found
                 info["citations"] = len(answer.citations)

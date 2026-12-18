@@ -48,6 +48,17 @@ class Answer(BaseModel):
     citations: list[Citation]
 
 
+JudgeGrade = Literal["correct", "partial", "incorrect"]
+
+
+class JudgeVerdict(BaseModel):
+    """The evaluation judge's grade for one answer (prompts/judge_v1.md). Evaluation only."""
+
+    facts_stated: list[bool]  # one per expected fact, in order
+    verdict: JudgeGrade
+    reason: str
+
+
 class DiligenceMemo(BaseModel):
     """The memo as the model returns it. Built from verified snapshot and risk findings, not
     from raw chunks, so it carries no citations of its own; agents render it to Markdown."""

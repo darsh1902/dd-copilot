@@ -10,7 +10,22 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class LLMClient(Protocol):
-    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T: ...
+    """Structured output from the model. The user message is `prefix + user`.
+
+    `prefix` is for text that later calls repeat word for word (a whole filing in the
+    long-context baseline): the adapter marks where it ends so the provider can cache it, and
+    calls that share it but ask different questions can reuse that cache.
+    """
+
+    def parse(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[T],
+        effort: ReasoningEffort,
+        prefix: str = "",
+    ) -> T: ...
 
 
 class Embedder(Protocol):
@@ -46,6 +61,8 @@ class KeywordIndex(Protocol):
 
 
 class Reranker(Protocol):
+    """Rescores candidates against the query and returns the top_n, best first."""
+
     def rerank(
         self, query: str, candidates: list[ScoredChunk], top_n: int
     ) -> list[ScoredChunk]: ...

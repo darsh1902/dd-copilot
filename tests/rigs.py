@@ -60,7 +60,7 @@ class Rig:
             vector_store=store,
             keyword_index=self.keywords,
             reranker=IdentityReranker(),
-            config=RetrievalConfig(top_n=top_n),
+            config=RetrievalConfig(mode="hybrid_rerank", top_n=top_n),  # the full path
         )
         self.pipeline = AnswerPipeline(
             retriever=self.retriever,

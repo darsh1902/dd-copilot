@@ -9,9 +9,10 @@ before it is shown.
 > [Evaluation](#evaluation)). Phase 5 (API, UI, Docker, CI) is next.
 
 ## Design decisions
-- **RAG is the main path.** Filings are split into section-aware chunks (by 10-K Item), retrieved
-  with dense + BM25 search fused by Reciprocal Rank Fusion, then reranked by a cross-encoder.
-  The model answers only from the reranked chunks and cites them by `chunk_id`.
+- **RAG is the main path.** Filings are split into section-aware chunks (by 10-K Item) and
+  retrieved by dense search (the default, chosen by the ablation), or by dense + BM25 search fused
+  by Reciprocal Rank Fusion and optionally reranked by a cross-encoder. The model answers only
+  from the retrieved chunks and cites them by `chunk_id`.
 - **Long context is the baseline.** Sending a whole filing to the model, with no retrieval, is
   kept as an evaluation baseline for the ablation study, not as the main path. Each page becomes
   one context entry, so it uses the same prompt and citation verifier as RAG
@@ -31,11 +32,18 @@ before it is shown.
   their scores are on unrelated scales ([ADR 0004](docs/adr/0004-rrf-fusion.md)). The fused
   top 50 are then rescored by a local cross-encoder (`BAAI/bge-reranker-base`, CPU), and the
   top 8 go to the model ([ADR 0005](docs/adr/0005-cross-encoder-reranking.md)).
-  `RETRIEVAL_MODE` selects `dense`, `hybrid` or `hybrid_rerank` (default) for the ablation.
+  `RETRIEVAL_MODE` selects `dense` (default), `hybrid` or `hybrid_rerank`. `dense` is the
+  default because it had the highest Recall@8 in the ablation, tied with `hybrid` within noise;
+  `hybrid` and `hybrid_rerank` remain for evaluation (see the ADR 0005 update). The reranker is
+  an optional extra (`.[rerank]`).
 - **Filters from the question.** Rules recognise a ticker ("AAPL"), a company name ("Apple",
   "Nike's") or a fiscal year ("2026", "FY26") that matches an indexed filing, and apply it as a
-  metadata filter. A question naming two companies is treated as a comparison and searches
-  both. Explicit `--ticker`/`--year` flags override the rules.
+  metadata filter. Explicit `--ticker`/`--year` flags override the rules.
+- **Per-company retrieval for comparisons.** A question that names two or more companies, or
+  asks about several without naming them ("compare", "all three", "which company"), is searched
+  once per company and the results are merged by rank (each company's best chunk first). Each
+  company gets an equal share of the 8 chunks and of the rerank candidates. With one global
+  search, the company whose filing matched the wording best could take all 8 slots.
 - **Answering.** The model answers only from the retrieved chunks, as structured output with a
   `chunk_id`, page and exact quote per citation. Each citation is then verified, and the
   answer gets a status: `verified` (every citation matches), `partially_verified`,
@@ -54,7 +62,7 @@ before it is shown.
   tag is escaped, so an excerpt cannot break out of the block. Nothing else is changed, so
   quotes still verify.
 - **Tracing.** Every request opens a trace. Each stage (filters, embed_query, dense_search,
-  keyword_search, fuse, rerank, generate, verify) logs one `trace` event with its latency,
+  keyword_search, fuse, rerank, merge, generate, verify) logs one `trace` event with its latency,
   counts, and the tokens and cost spent in it. The OpenAI adapters add their usage to the
   current trace through a context variable, so the ports keep their vendor-neutral signatures.
   Langfuse export is not wired in yet.
@@ -74,7 +82,10 @@ before it is shown.
 - **Fakes over mocks.** `tests/fakes.py` has an in-memory fake for every port, so unit tests never
   touch the network.
 - **Prompt caching.** Each agent's system prompt goes in `instructions` and is identical on
-  every call. Retrieved context and the question follow in the user message.
+  every call. Retrieved context and the question follow in the user message. The long-context
+  baseline sends the filing as its own content block ending in an explicit
+  `prompt_cache_breakpoint`. Without that mark, a second question about the same filing got no
+  cache hits; with it, the filing (about 61k tokens) is read from the cache.
 - **Token counting.** tiktoken counts tokens for chunk sizes, embedding cost and the
   long-context budget. It maps embedding models exactly. `gpt-6-luna` is not in tiktoken's
   table, so its counts use `o200k_base` and are close estimates. Exact counts come from the API
@@ -83,7 +94,9 @@ before it is shown.
   exponential backoff and jitter. The SDK's own retries are turned off so they don't stack.
 - **Cost logging.** Prices are not hardcoded. Set `INPUT_COST_PER_MTOK`, `OUTPUT_COST_PER_MTOK`
   (and optionally `CACHED_INPUT_COST_PER_MTOK`) for LLM calls and `EMBEDDING_COST_PER_MTOK` for
-  embeddings to get cost estimates. Otherwise cost is logged as null.
+  embeddings to get cost estimates. Otherwise cost is logged as null. Without
+  `CACHED_INPUT_COST_PER_MTOK`, cached input tokens are priced at the full input price, so cost
+  figures are upper bounds.
 
 ## Architecture decision records
 - [0001: Ports and adapters](docs/adr/0001-ports-and-adapters.md)
@@ -98,9 +111,12 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env   # then set OPENAI_API_KEY
 ```
-The reranker needs PyTorch, which `sentence-transformers` installs. On macOS the default wheel
-is CPU/MPS only. On Linux, install the CPU-only wheel first to avoid several GB of CUDA
-libraries: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+The default (`dense`) and `hybrid` modes need nothing more. The cross-encoder (`hybrid_rerank`,
+and the ablation, which compares all modes) needs the optional `rerank` extra, which installs
+`sentence-transformers` and PyTorch: `pip install -e ".[dev,rerank]"`. Without it, asking for
+`hybrid_rerank` fails with an error naming that command. On macOS the default torch wheel is
+CPU/MPS only. On Linux, install the CPU-only wheel first to avoid several GB of CUDA libraries:
+`pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
 Put filings in `data/corpus/` (gitignored), named `TICKER_YEAR_FORM.pdf`, e.g. `AAPL_2026_10K.pdf`.
 Ticker, fiscal year and form come from the filename; the company name comes from the cover page.
@@ -125,7 +141,7 @@ is reported as unknown.
 python scripts/ask.py "What does Apple say about its dependence on outsourcing partners?"
 python scripts/ask.py "What were total net sales?" --ticker NKE --year 2026
 python scripts/ask.py "..." --ticker MSFT --item 1A     # restrict to an Item (repeatable)
-python scripts/ask.py "..." --mode hybrid               # dense | hybrid | hybrid_rerank
+python scripts/ask.py "..." --mode hybrid      # dense | hybrid | hybrid_rerank (needs .[rerank])
 python scripts/ask.py "..." --show-chunks -v            # chunk text, plus trace events on stderr
 python scripts/ask.py "..." --json                      # the full result as JSON
 
@@ -151,57 +167,67 @@ Full results: [evals/results.md](evals/results.md). How the golden set is built 
 - **Labels were checked.** A separate reviewer re-checked every label against the PDF text. A
   wording-leak check rewrote questions that copied their source's wording, so keyword search gets
   no unfair help.
-- **Retrieval metrics** (Recall@8, MRR, nDCG@8) cover all three modes and need no LLM calls.
-- **Answers** are generated for the production path (hybrid + rerank) and for the long-context
-  baseline on a 10-question subset.
-- **Answers are scored with rules, not an LLM judge.** An answer is correct only if it states
-  every expected fact (each number, after unit scaling, or most words of a non-numeric fact). A
-  trap is correct only if the answer is "not found". The rules can miss a correct paraphrase, so
-  accuracy is a lower bound.
-- **Filters as in production.** Ticker and year filters are inferred from each question by the
-  app's rules.
+- **Retrieval metrics** (Recall@8, MRR, nDCG@8) cover all four modes and need no LLM calls.
+- **Answers** are generated in the default mode (`dense`) for all 39 questions. The long-context
+  baseline's answers on a 10-question subset are reused from the previous run.
+- **Scoring.** Rules: an answer is correct only if it states every expected fact (each number,
+  after unit scaling, or most words of a non-numeric fact), and a trap only if the answer is
+  "not found". The rules can miss a paraphrase, so risk and cross-company answers are also graded
+  by an LLM judge with a short rubric (`prompts/judge_v1.md`), shown next to the rule score.
+- **Filters as in production.** Ticker and year filters and per-company search are inferred
+  from each question by the app's rules.
 
 **Retrieval** (31 answerable questions, top 8 chunks):
 
 | Mode | Recall@8 | MRR@8 | nDCG@8 | p50 latency |
 |---|---|---|---|---|
-| dense | 0.715 | 0.556 | 0.530 | 234 ms |
-| hybrid (dense + BM25, RRF) | **0.758** | 0.498 | 0.523 | 238 ms |
-| hybrid + cross-encoder rerank | 0.635 | 0.409 | 0.408 | 3,832 ms |
+| dense (default) | **0.736** | 0.554 | 0.545 | 243 ms |
+| hybrid (dense + BM25, RRF) | 0.734 | 0.515 | 0.518 | 236 ms |
+| hybrid + cross-encoder rerank | 0.648 | 0.411 | 0.415 | 3,793 ms |
+| hybrid + windowed rerank (since removed) | 0.603 | 0.400 | 0.396 | 7,297 ms |
 
 **Answers** (v2 labels):
 
 | System | Accuracy | Traps rejected | False "not found" | Citations verified | Cost/query | p50 latency |
 |---|---|---|---|---|---|---|
-| hybrid + rerank, all 39 questions | 30/39 (77%) | 8/8 | 4/31 | 49/49 | $0.0008 | 5.5 s |
-| hybrid + rerank, 10-question subset | 7/10 | 2/2 | 1/8 | 12/12 | $0.0008 | 5.9 s |
+| dense, all 39 questions | 31/39 (79%) | 8/8 | 2/31 | 57/61 | $0.0008 | 2.1 s |
+| dense, 10-question subset | 6/10 | 2/2 | 1/8 | 17/18 | $0.0008 | 2.3 s |
 | long-context baseline, same 10 | 8/10 | 2/2 | 0/8 | 16/20 | $0.0084 | 1.4 s |
 
+Costs are upper bounds: `CACHED_INPUT_COST_PER_MTOK` is not set, so cached input tokens are
+priced at the full input price. This overstates the long-context baseline most, since its
+filing is mostly read from the cache.
+
+On the 12 risk and cross-company questions, the rules and the judge each mark 7/12 correct, but
+they disagree on 4 questions (rules too strict on AAPL-08 and MSFT-08; judge stricter on X-02 and
+X-03, where the answer wrongly said Apple's data was missing).
+
 **Findings.**
-- **Reranking hurts on this corpus.** The cross-encoder lowers recall (0.758 to 0.635) and adds
-  about 3.6 s per query on CPU. Two of the four false "not found" answers (AAPL-05, NKE-04), and
-  the wrong MSFT-07 answer, lost their evidence chunk at the rerank step, even though hybrid
-  retrieval had found it.
-- **Truncation is only part of the cause.** The reranker reads 512 tokens of each ~800-token
-  chunk, which explains 5 of the 16 relevant chunks it dropped. In the rest it preferred other
-  chunks.
-- **Cross-company questions fail at retrieval.** With no ticker filter, the top 8 chunks can all
-  come from one company, so the model correctly reports the other company's data as missing.
-  These questions need retrieval per company.
+- **Dense and hybrid tie; reranking hurts.** Dense leads hybrid by 0.002 Recall@8 (under one
+  question). The cross-encoder lowers recall and adds about 3.6 s per query on CPU.
+- **Truncation was not the reranker's main problem.** Scoring each chunk by its best 512-token
+  window, instead of its first 512 tokens, lowered recall further (0.648 to 0.603) at twice the
+  latency ([ADR 0005](docs/adr/0005-cross-encoder-reranking.md)). It was then removed (YAGNI);
+  the result is kept in the ADR and `evals/history/`.
+- **Per-company search fixes missing companies.** With one global search, a comparison could get
+  8 chunks from one company (X-01 and X-04 got no Apple chunk under hybrid + rerank). Searching
+  each company separately raised companies covered (at least one relevant chunk) from 7/12 to
+  9/12 with dense and from 6/12 to 9/12 with rerank; plain hybrid lost one (8/12 to 7/12).
 - **A rerank-score threshold can't replace the model's "not found" decision.** Traps score as
-  high as answerable questions (median top-1 score 0.92 vs 0.90). The model's own decision
-  rejected all 8 traps.
-- **Long context is competitive but costly.** On the subset it answered 8/10 against 7/10 for
-  RAG, at about 10× the cost per query, and with more citations that fail verification.
+  high as answerable questions. The model's own decision rejected all 8 traps.
+- **Long context is competitive but costly.** On the subset it answered 8/10 against 6/10 for
+  RAG, at about 10× the cost per query (an upper bound, see above), and with more citations that fail verification. Its
+  prompt now caches the filing between questions (a second question on Apple's filing read
+  60,817 of 60,842 input tokens from the cache; before, 0).
 - **The numbers are noisy.** These are single runs on 31 answerable questions: one question is
   about 3 points.
 
-Reproduce (needs Qdrant, the indexed corpus and `OPENAI_API_KEY`; about $0.12 at the prices in
-`.env`):
+Reproduce (needs Qdrant, the indexed corpus and `OPENAI_API_KEY`; about $0.12 with the
+long-context subset, about $0.03 without, at the prices in `.env`):
 ```bash
 python evals/build_golden.py      # labels -> golden JSONL, checked against the PDFs
 python evals/leak_check.py        # questions that copy their gold quote's wording
-python evals/run_ablation.py      # retrieval for all modes, answers, long-context subset
+python evals/run_ablation.py      # retrieval for all modes, answers, judge, long-context subset
 python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM calls
 ```
 

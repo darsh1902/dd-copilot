@@ -1,4 +1,5 @@
-"""Hybrid retrieval over fakes: RRF arithmetic, the three modes, filters, tracing.
+"""Hybrid retrieval over fakes: RRF arithmetic, the three modes, filters, per-company search,
+tracing.
 
 Chunk text is invented test data.
 """
@@ -7,7 +8,7 @@ import pytest
 
 from core.domain import Filters, ScoredChunk
 from core.errors import RetrievalError
-from core.retrieval import RetrievalConfig, Retriever, reciprocal_rank_fusion
+from core.retrieval import RetrievalConfig, Retriever, merge_by_rank, reciprocal_rank_fusion
 from core.tracing import start_trace
 from tests.fakes import (
     FakeEmbedder,
@@ -159,3 +160,135 @@ def test_each_stage_is_traced() -> None:
     fuse = trace.events[3]
     assert {"fused", "overlap", "rrf_k"} <= fuse.counts.keys()
     assert all(e.latency_ms >= 0 for e in trace.events)
+
+
+# --- Per-company retrieval ----------------------------------------------------------------------
+
+
+def scored(cid: str, score: float, ticker: str = "TEST") -> ScoredChunk:
+    return ScoredChunk(chunk=make_chunk(cid, f"text {cid}", ticker=ticker), score=score)
+
+
+def test_merge_by_rank_takes_each_lists_best_first() -> None:
+    a = [scored("a1", 0.9), scored("a2", 0.8), scored("a3", 0.7)]
+    b = [scored("b1", 0.5), scored("b2", 0.4)]
+    c = [scored("c1", 0.95)]
+    merged = merge_by_rank([a, b, c], top_n=10)
+    # Round 1 (a1, b1, c1) ordered by score, then round 2 (a2, b2), then round 3 (a3).
+    assert ids(merged) == ["c1", "a1", "b1", "a2", "b2", "a3"]
+
+
+def test_merge_by_rank_cuts_the_weakest_of_the_last_round() -> None:
+    a = [scored("a1", 0.9), scored("a2", 0.1)]
+    b = [scored("b1", 0.5), scored("b2", 0.6)]
+    assert ids(merge_by_rank([a, b], top_n=3)) == ["a1", "b1", "b2"]
+
+
+def test_merge_by_rank_skips_repeats_and_empty_lists() -> None:
+    assert ids(merge_by_rank([[scored("x", 1.0)], [], [scored("x", 1.0)]], top_n=5)) == ["x"]
+    assert merge_by_rank([], top_n=5) == []
+
+
+# Invented test data: company "BIG" matches the query's words much better than the others, so a
+# single global ranking gives it every slot.
+MULTI = [
+    *(
+        make_chunk(f"big{i}", f"suppliers suppliers disrupt manufacturing plant {i}", ticker="BIG")
+        for i in range(6)
+    ),
+    make_chunk("mid1", "suppliers could matter", ticker="MID"),
+    make_chunk("mid2", "manufacturing in one plant", ticker="MID"),
+    make_chunk("mid_old", "suppliers disrupt manufacturing", ticker="MID", year=2025),
+    make_chunk("small1", "a supplier issue", ticker="SMALL"),
+    make_chunk("small2", "disrupt operations", ticker="SMALL"),
+]
+
+
+class MultiRig(Rig):
+    def __init__(self, **config: object) -> None:
+        self.embedder = FakeEmbedder()
+        self.store = InMemoryVectorStore()
+        self.store.upsert(MULTI, self.embedder.embed([c.text for c in MULTI]))
+        self.keywords = FakeKeywordIndex(MULTI)
+        self.reranker = IdentityReranker()
+        self.retriever = Retriever(
+            embedder=self.embedder,
+            vector_store=self.store,
+            keyword_index=self.keywords,
+            reranker=self.reranker,
+            config=RetrievalConfig(**config),  # type: ignore[arg-type]
+        )
+
+
+QUERY = "suppliers disrupt manufacturing"
+
+
+def tickers_of(result: list[ScoredChunk]) -> list[str]:
+    return [h.chunk.ticker for h in result]
+
+
+def test_global_search_lets_one_company_take_every_slot() -> None:
+    result = MultiRig(mode="hybrid", top_n=4).retriever.retrieve(QUERY, Filters(fiscal_year=2026))
+    assert set(tickers_of(result.chunks)) == {"BIG"}
+    assert result.companies == []
+
+
+@pytest.mark.parametrize("mode", ["dense", "hybrid", "hybrid_rerank"])
+def test_per_company_search_gives_every_company_a_share(mode: str) -> None:
+    rig = MultiRig(mode=mode, top_n=4)
+    rig.embedder.calls.clear()  # forget the corpus embedding done by the rig
+    result = rig.retriever.retrieve(
+        QUERY, Filters(fiscal_year=2026), companies=["BIG", "MID", "SMALL"]
+    )
+    assert result.companies == ["BIG", "MID", "SMALL"]
+    assert len(result.chunks) == 4
+    # Every company's best chunk comes first, in some order; the 4th slot is a second chunk.
+    assert set(tickers_of(result.chunks[:3])) == {"BIG", "MID", "SMALL"}
+    assert all(h.chunk.fiscal_year == 2026 for h in result.chunks)  # the year filter stays
+    assert "mid_old" not in ids(result.chunks + result.dense + result.keyword)
+    assert len(rig.embedder.calls) == 1  # the query is embedded once, not per company
+
+
+def test_per_company_search_splits_the_budgets() -> None:
+    rig = MultiRig(mode="hybrid_rerank", top_n=8, rerank_candidates=9)
+    rig.retriever.retrieve(QUERY, companies=["BIG", "MID", "SMALL"])
+    # ceil(8 / 3) = 3 chunks and 9 / 3 = 3 rerank candidates per company.
+    assert [top_n for _, _, top_n in rig.reranker.calls] == [3, 3, 3]
+    assert all(len(candidate_ids) <= 3 for _, candidate_ids, _ in rig.reranker.calls)
+    by_id = {c.chunk_id: c.ticker for c in MULTI}
+    assert [{by_id[i] for i in cands} for _, cands, _ in rig.reranker.calls] == [
+        {"BIG"},
+        {"MID"},
+        {"SMALL"},
+    ]
+
+
+def test_company_ticker_replaces_a_ticker_filter() -> None:
+    rig = MultiRig(mode="hybrid", top_n=4)
+    result = rig.retriever.retrieve(QUERY, Filters(ticker="BIG"), companies=["MID", "SMALL"])
+    assert set(tickers_of(result.chunks)) == {"MID", "SMALL"}
+
+
+def test_one_company_is_an_ordinary_search() -> None:
+    rig = MultiRig(mode="hybrid", top_n=4)
+    one = rig.retriever.retrieve(QUERY, companies=["BIG", "BIG"])
+    plain = rig.retriever.retrieve(QUERY)
+    assert one.companies == [] and ids(one.chunks) == ids(plain.chunks)
+
+
+def test_per_company_stages_are_traced_with_the_company() -> None:
+    rig = MultiRig(mode="hybrid", top_n=4)
+    with start_trace("test") as trace:
+        rig.retriever.retrieve(QUERY, companies=["BIG", "MID"])
+    stages = [(e.stage, e.counts.get("company")) for e in trace.events]
+    assert stages == [
+        ("embed_query", None),
+        ("dense_search", "BIG"),
+        ("keyword_search", "BIG"),
+        ("fuse", "BIG"),
+        ("dense_search", "MID"),
+        ("keyword_search", "MID"),
+        ("fuse", "MID"),
+        ("merge", None),
+    ]
+    assert trace.events[-1].counts["kept"] == 4

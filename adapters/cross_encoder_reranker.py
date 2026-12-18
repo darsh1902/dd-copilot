@@ -7,11 +7,17 @@ rerank (ingestion, dense-only evaluation) do not import torch or download the mo
 load downloads it from Hugging Face (about 1.1 GB) into the local Hugging Face cache.
 
 Pairs longer than `max_length` tokens (512 for this model) are truncated, so the end of an
-~800-token chunk does not count toward its score.
+~800-token chunk does not count toward its score. (Scoring overlapping windows and keeping the
+best was tried and lowered Recall@8, so it was removed: see docs/adr/0005.)
+
+`sentence-transformers` (and torch) are an optional extra: `pip install -e ".[rerank]"`. Without
+it, the first rerank raises `RetrievalError` saying so; `reranker_available()` lets the
+container check up front.
 
 Model-loading and inference errors are wrapped in `RetrievalError`.
 """
 
+import importlib.util
 import time
 from collections.abc import Callable, Sequence
 
@@ -24,6 +30,13 @@ log = structlog.get_logger(__name__)
 
 # Scores a batch of (query, passage) pairs; higher means more relevant.
 PairScorer = Callable[[list[tuple[str, str]]], Sequence[float]]
+
+INSTALL_HINT = 'Reranking needs the optional "rerank" extra: pip install -e ".[rerank]"'
+
+
+def reranker_available() -> bool:
+    """True if sentence-transformers (the "rerank" extra) is installed. Imports nothing."""
+    return importlib.util.find_spec("sentence_transformers") is not None
 
 
 class CrossEncoderReranker:
@@ -50,7 +63,10 @@ class CrossEncoderReranker:
 
     def _load(self) -> PairScorer:
         # Imported here: importing sentence_transformers loads torch, which takes seconds.
-        from sentence_transformers import CrossEncoder
+        try:
+            from sentence_transformers import CrossEncoder
+        except ImportError as exc:
+            raise RetrievalError(f"{INSTALL_HINT} ({exc})") from exc
 
         start = time.perf_counter()
         try:

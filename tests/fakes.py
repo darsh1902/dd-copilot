@@ -62,6 +62,12 @@ class LLMCall:
     user: str
     schema: type[BaseModel]
     effort: ReasoningEffort
+    prefix: str = ""
+
+    @property
+    def message(self) -> str:
+        """The whole user message, as the model reads it."""
+        return self.prefix + self.user
 
 
 class FakeLLMClient:
@@ -83,8 +89,16 @@ class FakeLLMClient:
         self.tokens = tokens
         self.cost_usd = cost_usd
 
-    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T:
-        self.calls.append(LLMCall(system, user, schema, effort))
+    def parse(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[T],
+        effort: ReasoningEffort,
+        prefix: str = "",
+    ) -> T:
+        self.calls.append(LLMCall(system, user, schema, effort, prefix))
         record_llm_usage(
             input_tokens=self.tokens[0],
             cached_tokens=0,

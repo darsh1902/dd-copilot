@@ -9,7 +9,7 @@ from adapters.bm25_index import BM25Index
 from adapters.cross_encoder_reranker import CrossEncoderReranker
 from adapters.openai_embedder import OpenAIEmbedder
 from core.config import Settings
-from core.container import build_container
+from core.container import Container, build_container
 from core.errors import ConfigurationError
 
 
@@ -55,3 +55,24 @@ def test_builds_retrieval_and_answering_without_loading_the_reranker(tmp_path: P
     assert reranker.model_name == "some/model" and reranker.device == "cpu"
     assert reranker._scorer is None  # the model loads on first rerank
     assert container.prompts.get("answer").id == "answer_v1"
+
+
+def test_rerank_mode_without_the_extra_is_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("core.container.reranker_available", lambda: False)
+
+    def build(mode: str) -> Container:
+        return build_container(
+            Settings(
+                _env_file=None,
+                openai_api_key=SecretStr("test-key"),
+                bm25_path=str(tmp_path / "bm25.json"),
+                retrieval_mode=mode,
+            )
+        )
+
+    with pytest.raises(ConfigurationError, match=r'pip install -e "\.\[rerank\]"'):
+        _ = build("hybrid_rerank").answer_pipeline
+    assert build("dense").retriever.config.mode == "dense"  # no extra needed
+    assert build("hybrid").retriever.config.mode == "hybrid"

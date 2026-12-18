@@ -46,8 +46,27 @@ def test_whole_filing_in_context_and_citation_verified() -> None:
     assert [e.stage for e in result.stages] == ["generate", "verify"]
     assert result.usage.llm_calls == 1
     [call] = llm.calls
-    assert call.user.index("ACME-2026-p1") < call.user.index("ACME-2026-p3")
-    assert call.user.rstrip().endswith("Question: What supplier risk?")
+    assert call.message.index("ACME-2026-p1") < call.message.index("ACME-2026-p3")
+    assert call.message.rstrip().endswith("Question: What supplier risk?")
+
+
+def test_filing_is_the_cacheable_prefix_and_the_question_comes_after_it() -> None:
+    cite = Citation(chunk_id="ACME-2026-p3", page=3, quote=QUOTE)
+    llm = FakeLLMClient([Answer(answer="x", found=True, citations=[cite])] * 2)
+    lc = pipeline(llm)
+    lc.run("What supplier risk?", FILING)
+    lc.run("Who is the auditor?", FILING)
+
+    first, second = llm.calls
+    # The whole filing is the prefix, identical for both questions, so the second call can
+    # read it from the provider's cache; only the part after it differs.
+    assert first.prefix == second.prefix
+    assert first.prefix.startswith("<context>") and first.prefix.rstrip().endswith("</context>")
+    assert QUOTE in first.prefix
+    assert "Question" not in first.prefix
+    assert first.user == "Question: What supplier risk?"
+    assert second.user == "Question: Who is the auditor?"
+    assert first.system == second.system
 
 
 def test_wrong_page_is_not_verified() -> None:

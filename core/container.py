@@ -12,19 +12,20 @@ from openai import OpenAI
 from qdrant_client import QdrantClient
 
 from adapters.bm25_index import BM25Index
-from adapters.cross_encoder_reranker import CrossEncoderReranker
+from adapters.cross_encoder_reranker import INSTALL_HINT, CrossEncoderReranker, reranker_available
 from adapters.openai_embedder import OpenAIEmbedder
 from adapters.openai_llm import OpenAILLMClient
 from adapters.qdrant_store import QdrantVectorStore
 from core.agents import Agents
 from core.config import Settings, get_settings
 from core.errors import ConfigurationError
+from core.judge import AnswerJudge
 from core.pipelines.answer_pipeline import AnswerPipeline
 from core.pipelines.ingest_pipeline import IngestPipeline
 from core.pipelines.long_context_pipeline import LongContextPipeline
 from core.ports import Embedder, KeywordIndex, LLMClient, Reranker, VectorStore
 from core.prompts import PromptLibrary
-from core.retrieval import RetrievalConfig, Retriever
+from core.retrieval import RERANK_MODES, RetrievalConfig, Retriever
 
 
 def build_openai_client(settings: Settings) -> OpenAI:
@@ -83,6 +84,11 @@ class Container:
     @cached_property
     def retriever(self) -> Retriever:
         s = self.settings
+        if s.retrieval_mode in RERANK_MODES and not reranker_available():
+            raise ConfigurationError(
+                f"RETRIEVAL_MODE={s.retrieval_mode} reranks with a cross-encoder. {INSTALL_HINT}, "
+                "or use RETRIEVAL_MODE=dense (the default) or hybrid."
+            )
         return Retriever(
             embedder=self.embedder,
             vector_store=self.vector_store,
@@ -117,6 +123,13 @@ class Container:
             effort=self.settings.reasoning_effort_extraction,
             model=self.settings.model_name,
             max_doc_tokens=self.settings.max_doc_tokens,
+        )
+
+    @cached_property
+    def judge(self) -> AnswerJudge:
+        """Grades answers for the ablation (evals/run_ablation.py); not used by the app."""
+        return AnswerJudge(
+            llm=self.llm, prompts=self.prompts, effort=self.settings.reasoning_effort_analysis
         )
 
     @cached_property

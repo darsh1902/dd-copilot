@@ -79,19 +79,22 @@ python evals/leak_check.py
 
 ## Running the ablation
 
-Compares the long-context baseline, dense, hybrid and hybrid + rerank. Needs Qdrant running, the corpus ingested and `OPENAI_API_KEY` set:
+Compares the long-context baseline, dense, hybrid and hybrid + rerank. Needs Qdrant running, the corpus ingested, `OPENAI_API_KEY` set and the `rerank` extra installed (`pip install -e ".[rerank]"`):
 
 ```bash
 python evals/run_ablation.py                  # full run
 python evals/run_ablation.py --skip-answers   # retrieval metrics only: query embeddings, no LLM calls
+python evals/run_ablation.py --reuse-long-context evals/history/ablation_details_v2_labels.jsonl
+                                              # baseline answers read from a saved run, not re-run
+python evals/run_ablation.py --skip-long-context   # leave the baseline out
 ```
 
 It is built to be cheap:
 
-- **Retrieval metrics** (Recall@8, MRR@8, nDCG@8, latency) for all three retrieval modes on every answerable question. This makes no LLM calls; the only cost is one query embedding per question and mode.
-- **Answers** are generated only for `hybrid_rerank`, the production path, on every question including traps.
-- **The long-context baseline** sends a whole filing per call, so it runs on a 10-question subset (`LC_SUBSET` in the script). Questions about the same filing run back to back so prompt caching can help.
-- **No LLM judge.** Answers are scored with rules against each label's expected facts (`core/evaluation.py`): every number in a fact must appear in the answer (after unit scaling), and facts without numbers need most of their words. Traps count as correct only when the answer is "not found". The rules can miss a correct paraphrase, so treat accuracy as a lower bound.
+- **Retrieval metrics** (Recall@8, MRR@8, nDCG@8, latency) for all three retrieval modes on every answerable question. This makes no LLM calls; the only cost is one query embedding per question and mode. Cross-company questions are also run as one global search, so the report can show what searching each company separately changes.
+- **Answers** are generated only in the app's default retrieval mode (`RETRIEVAL_MODE`), on every question including traps.
+- **The long-context baseline** sends a whole filing per call, so it runs on a 10-question subset (`LC_SUBSET` in the script). Questions about the same filing run back to back, and the filing is sent as a cacheable prefix (an explicit prompt-cache breakpoint at its end), so each question after the first reads the filing from the cache. The report counts how many did.
+- **Rule-based scoring, plus an LLM judge for two categories.** Answers are scored with rules against each label's expected facts (`core/evaluation.py`): every number in a fact must appear in the answer (after unit scaling), and facts without numbers need most of their words. Traps count as correct only when the answer is "not found". The rules can miss a correct paraphrase, so treat accuracy as a lower bound. Risk and cross-company answers, where paraphrase matters most, are also graded by the model with a short rubric (`prompts/judge_v1.md`, `core/judge.py`), and the report puts both grades side by side. The judge is the same model that wrote the answers, so it may be lenient.
 
-Questions go through the same ticker/year filter inference as the app. The report also gives the distribution of top-1 rerank scores for answerable questions versus traps, to judge whether a score threshold could decide "not found" before calling the model. The total estimated cost, from the prices in `.env`, is printed at the end and written to `results.md`.
+Questions go through the same ticker/year filter inference and per-company scoping as the app. The report also gives the distribution of top-1 rerank scores for answerable questions versus traps, to judge whether a score threshold could decide "not found" before calling the model. The total estimated cost, from the prices in `.env`, is printed at the end and written to `results.md`. If `CACHED_INPUT_COST_PER_MTOK` is not set, cached input tokens are priced at the full input price, so costs are upper bounds (most of all for the long-context baseline).
 

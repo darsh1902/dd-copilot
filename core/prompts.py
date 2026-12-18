@@ -87,6 +87,12 @@ def render_context(chunks: Sequence[Chunk]) -> str:
     return f"<context>\n{body}\n</context>" if body else "<context>\n</context>"
 
 
+def user_message_parts(context: str, request: str) -> tuple[str, str]:
+    """`user_message` as (context part, request part), for callers that send the context as a
+    cacheable prefix (`LLMClient.parse(prefix=...)`)."""
+    return f"{context}\n\n", neutralize(request)
+
+
 def user_message(context: str, request: str) -> str:
     """The context block first, then the request (the question or the task)."""
-    return f"{context}\n\n{neutralize(request)}"
+    return "".join(user_message_parts(context, request))
