@@ -14,7 +14,14 @@ on SEC EDGAR, save it as a PDF and upload it.
 
 ## Quickstart
 
-**Docker** (API, UI and Qdrant):
+**Docker** (API, UI and Qdrant). Open Docker Desktop, then:
+```bash
+make start     # build, start, wait until healthy, open http://localhost:8501
+make stop      # stop; filings and the index are kept
+```
+The first `make start` creates `.env` from `.env.example` and asks you to put your OpenAI key in
+it. `make` lists the other commands: `restart`, `status`, `logs`, and `ingest` (index the PDFs in
+`data/corpus/`; uploads in the app don't need it). Without make, the same steps are:
 ```bash
 cp .env.example .env    # set OPENAI_API_KEY
 docker compose up --build                                       # UI on http://localhost:8501
