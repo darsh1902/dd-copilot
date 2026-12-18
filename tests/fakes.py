@@ -1,0 +1,182 @@
+"""Deterministic, in-memory implementations of the ports (and of the OpenAI SDK surface the
+adapter uses). Unit tests use these instead of mocks; none of them touch the network.
+"""
+
+import hashlib
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
+
+from openai.types.responses import ResponseUsage
+from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+from pydantic import BaseModel
+
+from core.domain import Chunk, Filters, ReasoningEffort, ScoredChunk
+
+T = TypeVar("T", bound=BaseModel)
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def tokenize(text: str) -> list[str]:
+    return _WORD.findall(text.lower())
+
+
+# --- Port fakes ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LLMCall:
+    system: str
+    user: str
+    schema: type[BaseModel]
+    effort: ReasoningEffort
+
+
+class FakeLLMClient:
+    """`LLMClient` that returns scripted outputs in order and records every call."""
+
+    def __init__(self, outputs: Sequence[BaseModel] = ()) -> None:
+        self._outputs = list(outputs)
+        self.calls: list[LLMCall] = []
+
+    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T:
+        self.calls.append(LLMCall(system, user, schema, effort))
+        if not self._outputs:
+            raise AssertionError("FakeLLMClient: no scripted output left")
+        output = self._outputs.pop(0)
+        if not isinstance(output, schema):
+            raise AssertionError(
+                f"FakeLLMClient: next output is {type(output).__name__}, "
+                f"but the call asked for {schema.__name__}"
+            )
+        return output
+
+
+class FakeEmbedder:
+    """`Embedder` using feature hashing of words: same text -> same vector, and texts that share
+    words get similar vectors, so retrieval tests behave sensibly. Uses sha256, not `hash()`,
+    which is salted per process."""
+
+    def __init__(self, dim: int = 64) -> None:
+        self.dim = dim
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [self._vector(t) for t in texts]
+
+    def _vector(self, text: str) -> list[float]:
+        vec = [0.0] * self.dim
+        for word in tokenize(text):
+            digest = hashlib.sha256(word.encode()).digest()
+            vec[int.from_bytes(digest[:4], "big") % self.dim] += 1.0
+        norm = math.sqrt(sum(v * v for v in vec))
+        return [v / norm for v in vec] if norm else vec
+
+
+class InMemoryVectorStore:
+    """`VectorStore` keyed by chunk_id (so upserts are idempotent), ranked by cosine similarity."""
+
+    def __init__(self) -> None:
+        self._rows: dict[str, tuple[Chunk, list[float]]] = {}
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> None:
+        if len(chunks) != len(vectors):
+            raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            self._rows[chunk.chunk_id] = (chunk, vector)
+
+    def search(self, vector: list[float], k: int, filters: Filters | None) -> list[ScoredChunk]:
+        hits = [
+            ScoredChunk(chunk=chunk, score=_cosine(vector, stored))
+            for chunk, stored in self._rows.values()
+            if filters is None or filters.matches(chunk)
+        ]
+        return _top_k(hits, k)
+
+
+class FakeKeywordIndex:
+    """`KeywordIndex` scoring chunks by how many query words they contain."""
+
+    def __init__(self, chunks: Sequence[Chunk] = ()) -> None:
+        self._chunks = {c.chunk_id: c for c in chunks}
+
+    def search(self, query: str, k: int, filters: Filters | None) -> list[ScoredChunk]:
+        terms = set(tokenize(query))
+        hits = []
+        for chunk in self._chunks.values():
+            if filters is not None and not filters.matches(chunk):
+                continue
+            score = float(len(terms & set(tokenize(chunk.text))))
+            if score > 0:
+                hits.append(ScoredChunk(chunk=chunk, score=score))
+        return _top_k(hits, k)
+
+
+class IdentityReranker:
+    """`Reranker` that keeps the incoming order and truncates to top_n."""
+
+    def rerank(self, query: str, candidates: list[ScoredChunk], top_n: int) -> list[ScoredChunk]:
+        return candidates[:top_n]
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def _top_k(hits: list[ScoredChunk], k: int) -> list[ScoredChunk]:
+    # Ties broken by chunk_id so results are deterministic.
+    return sorted(hits, key=lambda h: (-h.score, h.chunk.chunk_id))[:k]
+
+
+# --- OpenAI SDK stand-in for adapter tests -----------------------------------------------------
+
+
+def make_usage(inp: int = 1000, cached: int = 0, out: int = 100) -> ResponseUsage:
+    return ResponseUsage(
+        input_tokens=inp,
+        input_tokens_details=InputTokensDetails(cached_tokens=cached, cache_write_tokens=0),
+        output_tokens=out,
+        output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+        total_tokens=inp + out,
+    )
+
+
+@dataclass
+class FakeParsedResponse:
+    """The two attributes of the SDK's ParsedResponse that the adapter reads."""
+
+    output_parsed: Any
+    usage: ResponseUsage | None = field(default_factory=make_usage)
+
+
+class _FakeResponses:
+    def __init__(self, outcomes: list[FakeParsedResponse | Exception]) -> None:
+        self._outcomes = outcomes
+        self.calls: list[dict[str, Any]] = []
+
+    def parse(self, **kwargs: Any) -> FakeParsedResponse:
+        self.calls.append(kwargs)
+        if not self._outcomes:
+            raise AssertionError("FakeOpenAI: no scripted outcome left")
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+class FakeOpenAI:
+    """Stands in for `openai.OpenAI`: `responses.parse` returns or raises scripted outcomes
+    in order. Pass `cast(OpenAI, FakeOpenAI(...))` to the adapter."""
+
+    def __init__(self, *outcomes: FakeParsedResponse | Exception) -> None:
+        self.responses = _FakeResponses(list(outcomes))
