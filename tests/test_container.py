@@ -6,6 +6,7 @@ import pytest
 from pydantic import SecretStr
 
 from adapters.bm25_index import BM25Index
+from adapters.cross_encoder_reranker import CrossEncoderReranker
 from adapters.openai_embedder import OpenAIEmbedder
 from core.config import Settings
 from core.container import build_container
@@ -33,3 +34,24 @@ def test_builds_openai_adapters_with_key() -> None:
     assert isinstance(container.embedder, OpenAIEmbedder)
     assert container.embedder is container.embedder  # built once
     assert container.openai.max_retries == 0  # tenacity is the only retry layer
+
+
+def test_builds_retrieval_and_answering_without_loading_the_reranker(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        openai_api_key=SecretStr("test-key"),
+        bm25_path=str(tmp_path / "bm25.json"),
+        retrieval_mode="hybrid",
+        top_n=5,
+        reranker_model="some/model",
+    )
+    container = build_container(settings)
+    assert container.retriever.config.mode == "hybrid"
+    assert container.retriever.config.top_n == 5
+    assert container.answer_pipeline.retriever is container.retriever
+    assert container.agents.answer_pipeline is container.answer_pipeline
+    reranker = container.reranker
+    assert isinstance(reranker, CrossEncoderReranker)
+    assert reranker.model_name == "some/model" and reranker.device == "cpu"
+    assert reranker._scorer is None  # the model loads on first rerank
+    assert container.prompts.get("answer").id == "answer_v1"

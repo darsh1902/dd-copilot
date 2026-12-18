@@ -13,6 +13,7 @@ from core.config import Settings
 from core.errors import EmptyResponseError, LLMError
 from core.ports import LLMClient
 from core.schemas import Answer
+from core.tracing import start_trace
 from tests.fakes import FakeOpenAI, FakeParsedResponse, make_usage
 
 ANSWER = Answer(answer="x", found=True, citations=[])
@@ -72,6 +73,23 @@ def test_missing_usage_marks_cost_unknown() -> None:
     llm = adapter(FakeOpenAI(FakeParsedResponse(ANSWER, usage=None)))
     call(llm)
     assert not llm.totals.cost_known
+
+
+def test_usage_is_added_to_the_current_trace() -> None:
+    fake = FakeOpenAI(
+        FakeParsedResponse(ANSWER, usage=make_usage(inp=1000, cached=400, out=50)),
+        FakeParsedResponse(ANSWER, usage=None),
+    )
+    llm = adapter(fake, input_cost_per_mtok=1.0, output_cost_per_mtok=1.0)
+    with start_trace("t") as trace:
+        call(llm)
+    assert trace.usage.llm_calls == 1
+    assert (trace.usage.input_tokens, trace.usage.cached_tokens) == (1000, 400)
+    assert trace.usage.output_tokens == 50
+    assert trace.usage.cost == pytest.approx(1050 / 1e6)
+    with start_trace("t2") as trace2:
+        call(llm)  # no usage reported: counted, cost unknown
+    assert trace2.usage.llm_calls == 1 and trace2.usage.cost is None
 
 
 def test_log_line_carries_contextvar_call_label() -> None:

@@ -1,8 +1,9 @@
 """OpenAI embeddings adapter for the `Embedder` port.
 
 Sends at most `embedding_batch_size` texts per request (default 100), with the shared retry
-policy and request timeout, and logs one line per request with token usage and estimated cost.
-OpenAI exceptions are wrapped in `LLMError`.
+policy and request timeout, and logs one line per request with token usage and estimated cost,
+which is also added to the current trace (`core.tracing`), if one is open. OpenAI exceptions
+are wrapped in `LLMError`.
 """
 
 import time
@@ -14,6 +15,7 @@ from openai import OpenAI, OpenAIError
 from adapters.openai_retry import openai_retrying
 from core.config import Settings
 from core.errors import LLMError
+from core.tracing import record_embedding_usage
 
 log = structlog.get_logger(__name__)
 
@@ -62,12 +64,14 @@ class OpenAIEmbedder:
         self.totals.texts += len(batch)
         self.totals.tokens += tokens
         price = self.settings.embedding_cost_per_mtok
+        cost = tokens * price / 1_000_000 if price is not None else None
+        record_embedding_usage(tokens=tokens, cost_usd=cost)
         log.info(
             "embedding_call",
             model=self.settings.embedding_model,
             texts=len(batch),
             tokens=tokens,
-            est_cost_usd=tokens * price / 1_000_000 if price is not None else None,
+            est_cost_usd=cost,
             latency_ms=round((time.perf_counter() - start) * 1000),
             attempts=retrying.statistics.get("attempt_number"),
         )

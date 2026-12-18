@@ -16,7 +16,7 @@ from pathlib import Path
 import structlog
 from rank_bm25 import BM25Okapi
 
-from core.domain import Chunk, Filters, ScoredChunk
+from core.domain import Chunk, FilingRef, Filters, ScoredChunk
 from core.errors import IngestionError, RetrievalError
 
 log = structlog.get_logger(__name__)
@@ -84,6 +84,13 @@ class BM25Index:
 
     def ids(self, filters: Filters) -> set[str]:
         return {cid for cid, c in self._chunks.items() if filters.matches(c)}
+
+    def catalog(self) -> list[FilingRef]:
+        refs = {
+            FilingRef(ticker=c.ticker, company=c.company, form=c.form, fiscal_year=c.fiscal_year)
+            for c in self._chunks.values()
+        }
+        return sorted(refs, key=lambda f: (f.ticker, f.fiscal_year, f.form))
 
     def search(self, query: str, k: int, filters: Filters | None) -> list[ScoredChunk]:
         terms = tokenize(query)

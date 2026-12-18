@@ -2,7 +2,7 @@
 
 import pytest
 
-from core.domain import Chunk, Filters
+from core.domain import Chunk, FilingRef, Filters
 from core.ports import Embedder, KeywordIndex, LLMClient, Reranker, VectorStore
 from core.schemas import Answer, CompanySnapshot
 from tests.fakes import (
@@ -80,6 +80,13 @@ def test_keyword_index_ranks_by_overlap_and_filters() -> None:
     hits = index.search("supply chain", k=5, filters=None)
     assert [h.chunk.chunk_id for h in hits] == ["a", "c"]  # tie broken by chunk_id
     assert index.search("supply chain", k=5, filters=Filters(items=["7A"])) == []
+
+
+def test_keyword_index_catalog_lists_each_filing_once() -> None:
+    assert FakeKeywordIndex(CHUNKS).catalog() == [
+        FilingRef(ticker="AAPL", company="Apple Inc.", form="10-K", fiscal_year=2026),
+        FilingRef(ticker="MSFT", company="Apple Inc.", form="10-K", fiscal_year=2026),
+    ]
 
 
 def test_identity_reranker_keeps_order() -> None:

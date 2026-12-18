@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from adapters.bm25_index import BM25Index
-from core.domain import Chunk, Filters
+from core.domain import Chunk, FilingRef, Filters
 from core.errors import RetrievalError
 
 
@@ -86,3 +86,12 @@ def test_corrupt_file_is_a_clear_error(tmp_path: Path) -> None:
     path.write_text("{not json")
     with pytest.raises(RetrievalError, match="re-run ingestion"):
         BM25Index(path)
+
+
+def test_catalog_lists_each_filing_once_and_survives_reload(index: BM25Index) -> None:
+    expected = [
+        FilingRef(ticker="AAA", company="AAA Inc.", form="10-K", fiscal_year=2026),
+        FilingRef(ticker="BBB", company="BBB Inc.", form="10-K", fiscal_year=2026),
+    ]
+    assert index.catalog() == expected
+    assert BM25Index(index.path).catalog() == expected

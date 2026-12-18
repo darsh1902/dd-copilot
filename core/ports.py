@@ -4,15 +4,13 @@ from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
-from core.domain import Chunk, Filters, ReasoningEffort, ScoredChunk
+from core.domain import Chunk, FilingRef, Filters, ReasoningEffort, ScoredChunk
 
 T = TypeVar("T", bound=BaseModel)
 
 
 class LLMClient(Protocol):
-    def parse(
-        self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort
-    ) -> T: ...
+    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T: ...
 
 
 class Embedder(Protocol):
@@ -24,9 +22,7 @@ class VectorStore(Protocol):
 
     def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> None: ...
 
-    def search(
-        self, vector: list[float], k: int, filters: Filters | None
-    ) -> list[ScoredChunk]: ...
+    def search(self, vector: list[float], k: int, filters: Filters | None) -> list[ScoredChunk]: ...
 
     # Ingestion uses these to embed only new chunks and drop stale ones.
     def ids(self, filters: Filters) -> set[str]: ...
@@ -44,6 +40,9 @@ class KeywordIndex(Protocol):
     def ids(self, filters: Filters) -> set[str]: ...
 
     def delete(self, chunk_ids: set[str]) -> None: ...
+
+    # The filings the index holds, sorted. Filter extraction matches questions against them.
+    def catalog(self) -> list[FilingRef]: ...
 
 
 class Reranker(Protocol):

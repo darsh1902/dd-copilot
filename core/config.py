@@ -1,6 +1,7 @@
 """Application settings, loaded from the environment (and `.env`) via pydantic-settings."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,6 +36,24 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_collection: str = "filings"
     bm25_path: str = "data/index/bm25.json"
+
+    # Retrieval (see docs/adr/0004-rrf-fusion.md and 0005-cross-encoder-reranking.md).
+    # dense: dense top-n. hybrid: dense + BM25 fused with RRF, top-n. hybrid_rerank: RRF
+    # candidates reranked by the cross-encoder, top-n. The ablation compares all three.
+    retrieval_mode: Literal["dense", "hybrid", "hybrid_rerank"] = "hybrid_rerank"
+    dense_k: int = Field(default=50, ge=1)
+    bm25_k: int = Field(default=50, ge=1)
+    rrf_k: int = Field(default=60, ge=1)
+    rerank_candidates: int = Field(default=50, ge=1)  # fused candidates sent to the reranker
+    top_n: int = Field(default=8, ge=1)  # chunks given to the model
+    reranker_model: str = "BAAI/bge-reranker-base"
+    reranker_device: str = "cpu"
+    reranker_max_length: int = Field(default=512, ge=16)  # tokens per (query, chunk) pair
+    reranker_batch_size: int = Field(default=16, ge=1)
+
+    # Versioned prompt files: prompts/<name>_<version>.md
+    prompts_dir: str = "prompts"
+    prompt_version: str = "v1"
 
     reasoning_effort_extraction: ReasoningEffort = "low"
     reasoning_effort_analysis: ReasoningEffort = "medium"

@@ -1,7 +1,8 @@
 """OpenAI Responses API adapter for the `LLMClient` port.
 
 Structured parsing, retries (429/5xx/timeouts only), a request timeout, and one structured log
-line per call with token usage and estimated cost. OpenAI exceptions never leave this module:
+line per call with token usage and estimated cost. Usage is also added to the current trace
+(`core.tracing`), if one is open. OpenAI exceptions never leave this module:
 they are wrapped in `LLMError`.
 
 The log line's call label comes from structlog contextvars, so the port stays vendor- and
@@ -25,6 +26,7 @@ from adapters.openai_retry import openai_retrying
 from core.config import Settings
 from core.domain import ReasoningEffort
 from core.errors import EmptyResponseError, LLMError
+from core.tracing import record_llm_usage, record_unpriced_llm_call
 
 log = structlog.get_logger(__name__)
 
@@ -74,9 +76,7 @@ class OpenAILLMClient:
         self.client = client
         self.totals = UsageTotals()
 
-    def parse(
-        self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort
-    ) -> T:
+    def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T:
         """Call the model with a Pydantic output schema and return the parsed object.
 
         `system` goes first as `instructions` and should be identical across calls so prompt
@@ -126,6 +126,7 @@ class OpenAILLMClient:
     def _record_usage(self, usage: ResponseUsage | None) -> CallUsage | None:
         if usage is None:
             self.totals.cost_known = False
+            record_unpriced_llm_call()
             return None
         cost = estimate_cost(usage, self.settings)
         self.totals.calls += 1
@@ -135,6 +136,13 @@ class OpenAILLMClient:
             self.totals.cost_known = False
         else:
             self.totals.cost_usd += cost
+        record_llm_usage(
+            input_tokens=usage.input_tokens,
+            cached_tokens=usage.input_tokens_details.cached_tokens,
+            output_tokens=usage.output_tokens,
+            reasoning_tokens=usage.output_tokens_details.reasoning_tokens,
+            cost_usd=cost,
+        )
         return CallUsage(
             input_tokens=usage.input_tokens,
             cached_tokens=usage.input_tokens_details.cached_tokens,

@@ -15,7 +15,8 @@ from openai.types.responses import ResponseUsage
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from pydantic import BaseModel
 
-from core.domain import Chunk, Filters, ReasoningEffort, ScoredChunk
+from core.domain import Chunk, FilingRef, Filters, ReasoningEffort, ScoredChunk
+from core.tracing import record_llm_usage
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -24,6 +25,32 @@ _WORD = re.compile(r"[a-z0-9]+")
 
 def tokenize(text: str) -> list[str]:
     return _WORD.findall(text.lower())
+
+
+# --- Test data ----------------------------------------------------------------------------------
+
+
+def make_chunk(
+    chunk_id: str,
+    text: str,
+    *,
+    ticker: str = "TEST",
+    company: str = "Test Co.",
+    year: int = 2026,
+    item: str = "1A",
+    pages: tuple[int, int] = (1, 1),
+) -> Chunk:
+    return Chunk(
+        chunk_id=chunk_id,
+        ticker=ticker,
+        company=company,
+        form="10-K",
+        fiscal_year=year,
+        item=item,
+        page_start=pages[0],
+        page_end=pages[1],
+        text=text,
+    )
 
 
 # --- Port fakes ---------------------------------------------------------------------------------
@@ -38,14 +65,33 @@ class LLMCall:
 
 
 class FakeLLMClient:
-    """`LLMClient` that returns scripted outputs in order and records every call."""
+    """`LLMClient` that returns scripted outputs in order and records every call.
 
-    def __init__(self, outputs: Sequence[BaseModel] = ()) -> None:
+    Like the real adapter, it adds each call's usage to the current trace: `tokens`
+    (input, output) and `cost_usd` per call, the same for every call.
+    """
+
+    def __init__(
+        self,
+        outputs: Sequence[BaseModel] = (),
+        *,
+        tokens: tuple[int, int] = (1000, 100),
+        cost_usd: float | None = 0.001,
+    ) -> None:
         self._outputs = list(outputs)
         self.calls: list[LLMCall] = []
+        self.tokens = tokens
+        self.cost_usd = cost_usd
 
     def parse(self, *, system: str, user: str, schema: type[T], effort: ReasoningEffort) -> T:
         self.calls.append(LLMCall(system, user, schema, effort))
+        record_llm_usage(
+            input_tokens=self.tokens[0],
+            cached_tokens=0,
+            output_tokens=self.tokens[1],
+            reasoning_tokens=0,
+            cost_usd=self.cost_usd,
+        )
         if not self._outputs:
             raise AssertionError("FakeLLMClient: no scripted output left")
         output = self._outputs.pop(0)
@@ -129,6 +175,13 @@ class FakeKeywordIndex:
         for cid in chunk_ids:
             self._chunks.pop(cid, None)
 
+    def catalog(self) -> list[FilingRef]:
+        refs = {
+            FilingRef(ticker=c.ticker, company=c.company, form=c.form, fiscal_year=c.fiscal_year)
+            for c in self._chunks.values()
+        }
+        return sorted(refs, key=lambda f: (f.ticker, f.fiscal_year, f.form))
+
     def search(self, query: str, k: int, filters: Filters | None) -> list[ScoredChunk]:
         terms = set(tokenize(query))
         hits = []
@@ -142,9 +195,13 @@ class FakeKeywordIndex:
 
 
 class IdentityReranker:
-    """`Reranker` that keeps the incoming order and truncates to top_n."""
+    """`Reranker` that keeps the incoming order and truncates to top_n. Records each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[str], int]] = []  # (query, candidate ids, top_n)
 
     def rerank(self, query: str, candidates: list[ScoredChunk], top_n: int) -> list[ScoredChunk]:
+        self.calls.append((query, [c.chunk.chunk_id for c in candidates], top_n))
         return candidates[:top_n]
 
 
@@ -211,9 +268,7 @@ class _FakeEmbeddings:
             raise self._errors.pop(0)
         texts: list[str] = kwargs["input"]
         vectors = self._embedder.embed(texts)
-        data = [
-            Embedding(embedding=v, index=i, object="embedding") for i, v in enumerate(vectors)
-        ]
+        data = [Embedding(embedding=v, index=i, object="embedding") for i, v in enumerate(vectors)]
         tokens = sum(len(tokenize(t)) for t in texts)
         return CreateEmbeddingResponse(
             data=data[::-1],

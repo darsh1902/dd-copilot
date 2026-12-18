@@ -12,13 +12,18 @@ from openai import OpenAI
 from qdrant_client import QdrantClient
 
 from adapters.bm25_index import BM25Index
+from adapters.cross_encoder_reranker import CrossEncoderReranker
 from adapters.openai_embedder import OpenAIEmbedder
 from adapters.openai_llm import OpenAILLMClient
 from adapters.qdrant_store import QdrantVectorStore
+from core.agents import Agents
 from core.config import Settings, get_settings
 from core.errors import ConfigurationError
+from core.pipelines.answer_pipeline import AnswerPipeline
 from core.pipelines.ingest_pipeline import IngestPipeline
-from core.ports import Embedder, KeywordIndex, LLMClient, VectorStore
+from core.ports import Embedder, KeywordIndex, LLMClient, Reranker, VectorStore
+from core.prompts import PromptLibrary
+from core.retrieval import RetrievalConfig, Retriever
 
 
 def build_openai_client(settings: Settings) -> OpenAI:
@@ -58,6 +63,60 @@ class Container:
     @cached_property
     def keyword_index(self) -> KeywordIndex:
         return BM25Index(Path(self.settings.bm25_path))
+
+    @cached_property
+    def reranker(self) -> Reranker:
+        # Loads the model on first rerank, not here.
+        s = self.settings
+        return CrossEncoderReranker(
+            s.reranker_model,
+            device=s.reranker_device,
+            max_length=s.reranker_max_length,
+            batch_size=s.reranker_batch_size,
+        )
+
+    @cached_property
+    def prompts(self) -> PromptLibrary:
+        return PromptLibrary(Path(self.settings.prompts_dir), self.settings.prompt_version)
+
+    @cached_property
+    def retriever(self) -> Retriever:
+        s = self.settings
+        return Retriever(
+            embedder=self.embedder,
+            vector_store=self.vector_store,
+            keyword_index=self.keyword_index,
+            reranker=self.reranker,
+            config=RetrievalConfig(
+                mode=s.retrieval_mode,
+                dense_k=s.dense_k,
+                bm25_k=s.bm25_k,
+                rrf_k=s.rrf_k,
+                rerank_candidates=s.rerank_candidates,
+                top_n=s.top_n,
+            ),
+        )
+
+    @cached_property
+    def answer_pipeline(self) -> AnswerPipeline:
+        return AnswerPipeline(
+            retriever=self.retriever,
+            llm=self.llm,
+            keyword_index=self.keyword_index,
+            prompts=self.prompts,
+            effort=self.settings.reasoning_effort_extraction,
+        )
+
+    @cached_property
+    def agents(self) -> Agents:
+        return Agents(
+            retriever=self.retriever,
+            llm=self.llm,
+            answer_pipeline=self.answer_pipeline,
+            prompts=self.prompts,
+            extraction_effort=self.settings.reasoning_effort_extraction,
+            analysis_effort=self.settings.reasoning_effort_analysis,
+        )
 
     @cached_property
     def ingest_pipeline(self) -> IngestPipeline:

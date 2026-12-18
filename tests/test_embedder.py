@@ -12,6 +12,7 @@ from adapters.openai_embedder import OpenAIEmbedder
 from core.config import Settings
 from core.errors import LLMError
 from core.ports import Embedder
+from core.tracing import start_trace
 from tests.fakes import FakeEmbedder, FakeOpenAI
 
 REQUEST = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
@@ -73,6 +74,15 @@ def test_logs_tokens_and_cost_and_tracks_totals() -> None:
     assert line["tokens"] == 5
     assert line["est_cost_usd"] == 5 * 0.02 / 1_000_000
     assert (e.totals.requests, e.totals.texts, e.totals.tokens) == (1, 2, 5)
+
+
+def test_tokens_and_cost_are_added_to_the_current_trace() -> None:
+    emb = embedder(FakeOpenAI(), embedding_cost_per_mtok=0.5)
+    with start_trace("t") as trace:
+        emb.embed(["supply chain risk", "currency risk"])
+    assert trace.usage.embedding_tokens == 5  # FakeOpenAI counts words
+    assert trace.usage.cost == pytest.approx(5 * 0.5 / 1e6)
+    assert trace.usage.llm_calls == 0
 
 
 def test_empty_input_makes_no_request() -> None:

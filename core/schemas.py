@@ -36,7 +36,23 @@ class RiskFlag(RiskFlagDraft):
     verified: bool = False  # set by verify.py, never by the model
 
 
+class RiskFlagDrafts(BaseModel):
+    """Top-level object for the risk agent's structured output (a schema must be an object)."""
+
+    risks: list[RiskFlagDraft]
+
+
 class Answer(BaseModel):
     answer: str
     found: bool
     citations: list[Citation]
+
+
+class DiligenceMemo(BaseModel):
+    """The memo as the model returns it. Built from verified snapshot and risk findings, not
+    from raw chunks, so it carries no citations of its own; agents render it to Markdown."""
+
+    overview: str
+    key_risks: list[str]
+    open_questions: list[str]
+    recommendation: str

@@ -75,6 +75,16 @@ class Filters(BaseModel):
         )
 
 
+class FilingRef(BaseModel, frozen=True):
+    """Identifies one indexed filing. Used to recognise tickers, company names and years in
+    questions."""
+
+    ticker: str
+    company: str
+    form: str
+    fiscal_year: int
+
+
 class Citation(BaseModel):
     chunk_id: str
     page: int
