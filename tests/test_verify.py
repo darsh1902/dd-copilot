@@ -97,6 +97,19 @@ def test_empty_quote_fails() -> None:
     assert check_citation(cite("   "), CHUNKS).outcome == "empty_quote"
 
 
+def test_quote_under_six_words_is_too_short_and_unverified() -> None:
+    # Five words, present verbatim in the chunk: still rejected as too generic to be evidence.
+    check = check_citation(cite("a disruption at any of"), CHUNKS)
+    assert not check.verified
+    assert check.outcome == "too_short"
+
+
+def test_six_word_quote_is_long_enough() -> None:
+    check = check_citation(cite("a disruption at any of these"), CHUNKS)
+    assert check.verified
+    assert check.outcome == "exact"
+
+
 def test_threshold_is_configurable() -> None:
     quote = "a disruption at any of these suppliers could harm the Company\u2019s operations"
     assert not check_citation(cite(quote), CHUNKS, threshold=0.99).verified
@@ -112,7 +125,7 @@ def test_window_ratio_beats_whole_chunk_ratio() -> None:
     ("quotes", "expected"),
     [
         (["a disruption at any of these suppliers"], True),
-        (["a disruption at any of these suppliers", "made-up sentence about margins"], False),
+        (["a disruption at any of these suppliers", "a made-up claim about gross margins"], False),
         ([], False),
     ],
     ids=["all-verified", "one-hallucinated", "no-citations"],

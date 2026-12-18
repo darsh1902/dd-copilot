@@ -57,13 +57,20 @@ class Filters(BaseModel):
 
     ticker: str | None = None
     fiscal_year: int | None = None
+    form: str | None = None
     items: list[str] | None = None
+
+    @classmethod
+    def for_filing(cls, ticker: str, fiscal_year: int, form: str) -> "Filters":
+        """Selects every chunk of one filing."""
+        return cls(ticker=ticker, fiscal_year=fiscal_year, form=form)
 
     def matches(self, chunk: Chunk) -> bool:
         """True if the chunk passes every filter that is set. Used by in-process indexes."""
         return (
             (self.ticker is None or chunk.ticker == self.ticker)
             and (self.fiscal_year is None or chunk.fiscal_year == self.fiscal_year)
+            and (self.form is None or chunk.form == self.form)
             and (self.items is None or chunk.item in self.items)
         )
 

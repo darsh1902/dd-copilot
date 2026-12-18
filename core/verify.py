@@ -3,6 +3,9 @@
 A citation is verified when its chunk_id exists, its page lies inside that chunk's page range, and
 its quote appears in the chunk's text, either exactly or (after normalizing whitespace and case)
 with a difflib similarity of at least FUZZY_THRESHOLD against the best-aligned window of the chunk.
+
+Quotes shorter than MIN_QUOTE_WORDS words are rejected as `too_short`: a fragment like "supply
+chain risks" appears in many chunks, so finding it proves little about the claim it supports.
 """
 
 import re
@@ -17,12 +20,17 @@ from core.schemas import RiskFlag, RiskFlagDraft
 
 FUZZY_THRESHOLD = 0.90
 
+# Quotes with fewer words than this (after normalizing) are too generic to count as evidence.
+MIN_QUOTE_WORDS = 6
+
 # Matching blocks shorter than this are too common (single letters, spaces) to anchor a window.
 _MIN_ANCHOR = 4
 
 _WHITESPACE = re.compile(r"\s+")
 
-Outcome = Literal["exact", "fuzzy", "no_match", "empty_quote", "unknown_chunk", "page_mismatch"]
+Outcome = Literal[
+    "exact", "fuzzy", "no_match", "empty_quote", "too_short", "unknown_chunk", "page_mismatch"
+]
 
 
 class CitationCheck(BaseModel):
@@ -86,6 +94,8 @@ def check_citation(
     quote = normalize(citation.quote)
     if not quote:
         return result("empty_quote")
+    if len(quote.split()) < MIN_QUOTE_WORDS:
+        return result("too_short")
     text = normalize(chunk.text)
     if quote in text:
         return result("exact", 1.0)

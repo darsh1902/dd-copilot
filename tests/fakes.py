@@ -9,6 +9,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from openai.types import CreateEmbeddingResponse, Embedding
+from openai.types.create_embedding_response import Usage as EmbeddingUsage
 from openai.types.responses import ResponseUsage
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from pydantic import BaseModel
@@ -100,12 +102,32 @@ class InMemoryVectorStore:
         ]
         return _top_k(hits, k)
 
+    def ids(self, filters: Filters) -> set[str]:
+        return {cid for cid, (chunk, _) in self._rows.items() if filters.matches(chunk)}
+
+    def delete(self, chunk_ids: set[str]) -> None:
+        for cid in chunk_ids:
+            self._rows.pop(cid, None)
+
 
 class FakeKeywordIndex:
     """`KeywordIndex` scoring chunks by how many query words they contain."""
 
     def __init__(self, chunks: Sequence[Chunk] = ()) -> None:
         self._chunks = {c.chunk_id: c for c in chunks}
+
+    def __len__(self) -> int:
+        return len(self._chunks)
+
+    def upsert(self, chunks: list[Chunk]) -> None:
+        self._chunks.update((c.chunk_id, c) for c in chunks)
+
+    def ids(self, filters: Filters) -> set[str]:
+        return {cid for cid, chunk in self._chunks.items() if filters.matches(chunk)}
+
+    def delete(self, chunk_ids: set[str]) -> None:
+        for cid in chunk_ids:
+            self._chunks.pop(cid, None)
 
     def search(self, query: str, k: int, filters: Filters | None) -> list[ScoredChunk]:
         terms = set(tokenize(query))
@@ -174,9 +196,42 @@ class _FakeResponses:
         return outcome
 
 
+class _FakeEmbeddings:
+    """`embeddings.create`: raises the scripted errors first, then returns FakeEmbedder vectors
+    in a real `CreateEmbeddingResponse`, in reverse order (the adapter must sort by `index`)."""
+
+    def __init__(self, errors: list[Exception]) -> None:
+        self._errors = errors
+        self._embedder = FakeEmbedder(dim=8)
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> CreateEmbeddingResponse:
+        self.calls.append(kwargs)
+        if self._errors:
+            raise self._errors.pop(0)
+        texts: list[str] = kwargs["input"]
+        vectors = self._embedder.embed(texts)
+        data = [
+            Embedding(embedding=v, index=i, object="embedding") for i, v in enumerate(vectors)
+        ]
+        tokens = sum(len(tokenize(t)) for t in texts)
+        return CreateEmbeddingResponse(
+            data=data[::-1],
+            model=kwargs["model"],
+            object="list",
+            usage=EmbeddingUsage(prompt_tokens=tokens, total_tokens=tokens),
+        )
+
+
 class FakeOpenAI:
     """Stands in for `openai.OpenAI`: `responses.parse` returns or raises scripted outcomes
-    in order. Pass `cast(OpenAI, FakeOpenAI(...))` to the adapter."""
+    in order; `embeddings.create` raises `embedding_errors` in order, then succeeds.
+    Pass `cast(OpenAI, FakeOpenAI(...))` to the adapter."""
 
-    def __init__(self, *outcomes: FakeParsedResponse | Exception) -> None:
+    def __init__(
+        self,
+        *outcomes: FakeParsedResponse | Exception,
+        embedding_errors: Sequence[Exception] = (),
+    ) -> None:
         self.responses = _FakeResponses(list(outcomes))
+        self.embeddings = _FakeEmbeddings(list(embedding_errors))

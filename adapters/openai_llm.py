@@ -16,18 +16,12 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 import structlog
-from openai import APITimeoutError, InternalServerError, OpenAI, OpenAIError, RateLimitError
+from openai import OpenAI, OpenAIError
 from openai.types.responses import ResponseUsage
 from openai.types.shared_params import Reasoning
 from pydantic import BaseModel
-from tenacity import (
-    RetryCallState,
-    Retrying,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_random_exponential,
-)
 
+from adapters.openai_retry import openai_retrying
 from core.config import Settings
 from core.domain import ReasoningEffort
 from core.errors import EmptyResponseError, LLMError
@@ -35,9 +29,6 @@ from core.errors import EmptyResponseError, LLMError
 log = structlog.get_logger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
-
-# Only transient failures are retried: 429, 5xx, and timeouts. 4xx errors fail fast.
-RETRYABLE_ERRORS = (RateLimitError, InternalServerError, APITimeoutError)
 
 
 @dataclass
@@ -75,16 +66,6 @@ def estimate_cost(usage: ResponseUsage, settings: Settings) -> float | None:
     ) / 1_000_000
 
 
-def _log_retry(state: RetryCallState) -> None:
-    exc = state.outcome.exception() if state.outcome else None
-    log.warning(
-        "llm_retry",
-        attempt=state.attempt_number,
-        error=type(exc).__name__ if exc else None,
-        sleep_s=round(state.next_action.sleep, 2) if state.next_action else None,
-    )
-
-
 class OpenAILLMClient:
     """Implements `core.ports.LLMClient`. Built only by `core.container`."""
 
@@ -104,13 +85,7 @@ class OpenAILLMClient:
         # Typed as the SDK's TypedDict so mypy checks our ReasoningEffort against the SDK's
         # (tenacity passes kwargs through untyped, so the call below would not check it).
         reasoning: Reasoning = {"effort": effort}
-        retrying = Retrying(
-            retry=retry_if_exception_type(RETRYABLE_ERRORS),
-            wait=wait_random_exponential(multiplier=1, max=30),
-            stop=stop_after_attempt(self.settings.max_attempts),
-            before_sleep=_log_retry,
-            reraise=True,
-        )
+        retrying = openai_retrying(self.settings.max_attempts, "llm_retry")
         start = time.perf_counter()
         try:
             response = retrying(

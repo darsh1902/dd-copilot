@@ -5,6 +5,10 @@ class CopilotError(Exception):
     """Base class for every error this application raises on purpose."""
 
 
+class ConfigurationError(CopilotError):
+    """Required configuration is missing or invalid (for example, no OPENAI_API_KEY)."""
+
+
 class IngestionError(CopilotError):
     """A filing could not be read or has no usable text."""
 

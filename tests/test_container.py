@@ -1,0 +1,35 @@
+"""Composition root and settings: the API key is optional until an OpenAI client is needed."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr
+
+from adapters.bm25_index import BM25Index
+from adapters.openai_embedder import OpenAIEmbedder
+from core.config import Settings
+from core.container import build_container
+from core.errors import ConfigurationError
+
+
+def test_settings_load_without_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.openai_api_key is None
+    assert settings.embedding_model == "text-embedding-3-small"
+    assert settings.qdrant_url == "http://localhost:6333"
+    assert settings.chunk_overlap_tokens == 120
+
+
+def test_missing_key_fails_only_when_openai_is_used(tmp_path: Path) -> None:
+    container = build_container(Settings(_env_file=None, bm25_path=str(tmp_path / "bm25.json")))
+    assert isinstance(container.keyword_index, BM25Index)  # needs no key
+    with pytest.raises(ConfigurationError, match="OPENAI_API_KEY"):
+        _ = container.embedder
+
+
+def test_builds_openai_adapters_with_key() -> None:
+    container = build_container(Settings(_env_file=None, openai_api_key=SecretStr("test-key")))
+    assert isinstance(container.embedder, OpenAIEmbedder)
+    assert container.embedder is container.embedder  # built once
+    assert container.openai.max_retries == 0  # tenacity is the only retry layer
