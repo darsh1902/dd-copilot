@@ -5,17 +5,17 @@ An AI co-pilot that answers due-diligence questions over a corpus of SEC filings
 a one-page diligence memo. Every quote the model returns is checked against the cited chunk
 before it is shown.
 
-> Status: Phase 3 done (hybrid retrieval with RRF and cross-encoder reranking, cited and
-> verified answers, snapshot/risk/memo agents, per-stage tracing). Phase 4 (evaluation and the
-> ablation study) is next.
+> Status: Phase 4 done: a hand-labeled golden set and an ablation study (see
+> [Evaluation](#evaluation)). Phase 5 (API, UI, Docker, CI) is next.
 
 ## Design decisions
 - **RAG is the main path.** Filings are split into section-aware chunks (by 10-K Item), retrieved
   with dense + BM25 search fused by Reciprocal Rank Fusion, then reranked by a cross-encoder.
   The model answers only from the reranked chunks and cites them by `chunk_id`.
-- **Long context is the baseline.** Sending a whole page-tagged filing to the model, with no
-  retrieval, is kept as an evaluation baseline for the ablation study, not as the main path.
-  `MAX_DOC_TOKENS` caps its size.
+- **Long context is the baseline.** Sending a whole filing to the model, with no retrieval, is
+  kept as an evaluation baseline for the ablation study, not as the main path. Each page becomes
+  one context entry, so it uses the same prompt and citation verifier as RAG
+  (`core/pipelines/long_context_pipeline.py`). `MAX_DOC_TOKENS` caps its size.
 - **Section-aware chunking.** Each filing is split on its 10-K Item headings (1, 1A, 7, 7A, 8,
   ...), skipping the table of contents and running page headers. Each Item is then cut into
   ~800-token windows (tiktoken) with ~15% overlap that never cross an Item boundary. Chunk text
@@ -138,8 +138,75 @@ verifier's outcome, the chunks the model saw (with their rank before reranking),
 latencies, tokens and estimated cost. The first rerank in a process downloads the reranker
 model (about 1.1 GB, once) and loads it (about 1 s).
 
+## Evaluation
+Full results: [evals/results.md](evals/results.md). How the golden set is built and checked:
+[evals/README.md](evals/README.md).
+
+**Method.**
+- **Golden set.** 39 hand-labeled questions over the FY2026 10-Ks of Apple, Microsoft and Nike:
+  31 answerable (factual, numeric, risk and cross-company) and 8 "not found" traps.
+- **Labels are tied to the filings.** Each label is anchored to verbatim quotes from the PDFs. A
+  chunk counts as relevant if it contains one of them, and the build fails if any quote can't be
+  found. A trap must have no match anywhere in its filing.
+- **Labels were checked.** A separate reviewer re-checked every label against the PDF text. A
+  wording-leak check rewrote questions that copied their source's wording, so keyword search gets
+  no unfair help.
+- **Retrieval metrics** (Recall@8, MRR, nDCG@8) cover all three modes and need no LLM calls.
+- **Answers** are generated for the production path (hybrid + rerank) and for the long-context
+  baseline on a 10-question subset.
+- **Answers are scored with rules, not an LLM judge.** An answer is correct only if it states
+  every expected fact (each number, after unit scaling, or most words of a non-numeric fact). A
+  trap is correct only if the answer is "not found". The rules can miss a correct paraphrase, so
+  accuracy is a lower bound.
+- **Filters as in production.** Ticker and year filters are inferred from each question by the
+  app's rules.
+
+**Retrieval** (31 answerable questions, top 8 chunks):
+
+| Mode | Recall@8 | MRR@8 | nDCG@8 | p50 latency |
+|---|---|---|---|---|
+| dense | 0.715 | 0.556 | 0.530 | 234 ms |
+| hybrid (dense + BM25, RRF) | **0.758** | 0.498 | 0.523 | 238 ms |
+| hybrid + cross-encoder rerank | 0.635 | 0.409 | 0.408 | 3,832 ms |
+
+**Answers** (v2 labels):
+
+| System | Accuracy | Traps rejected | False "not found" | Citations verified | Cost/query | p50 latency |
+|---|---|---|---|---|---|---|
+| hybrid + rerank, all 39 questions | 30/39 (77%) | 8/8 | 4/31 | 49/49 | $0.0008 | 5.5 s |
+| hybrid + rerank, 10-question subset | 7/10 | 2/2 | 1/8 | 12/12 | $0.0008 | 5.9 s |
+| long-context baseline, same 10 | 8/10 | 2/2 | 0/8 | 16/20 | $0.0084 | 1.4 s |
+
+**Findings.**
+- **Reranking hurts on this corpus.** The cross-encoder lowers recall (0.758 to 0.635) and adds
+  about 3.6 s per query on CPU. Two of the four false "not found" answers (AAPL-05, NKE-04), and
+  the wrong MSFT-07 answer, lost their evidence chunk at the rerank step, even though hybrid
+  retrieval had found it.
+- **Truncation is only part of the cause.** The reranker reads 512 tokens of each ~800-token
+  chunk, which explains 5 of the 16 relevant chunks it dropped. In the rest it preferred other
+  chunks.
+- **Cross-company questions fail at retrieval.** With no ticker filter, the top 8 chunks can all
+  come from one company, so the model correctly reports the other company's data as missing.
+  These questions need retrieval per company.
+- **A rerank-score threshold can't replace the model's "not found" decision.** Traps score as
+  high as answerable questions (median top-1 score 0.92 vs 0.90). The model's own decision
+  rejected all 8 traps.
+- **Long context is competitive but costly.** On the subset it answered 8/10 against 7/10 for
+  RAG, at about 10× the cost per query, and with more citations that fail verification.
+- **The numbers are noisy.** These are single runs on 31 answerable questions: one question is
+  about 3 points.
+
+Reproduce (needs Qdrant, the indexed corpus and `OPENAI_API_KEY`; about $0.12 at the prices in
+`.env`):
+```bash
+python evals/build_golden.py      # labels -> golden JSONL, checked against the PDFs
+python evals/leak_check.py        # questions that copy their gold quote's wording
+python evals/run_ablation.py      # retrieval for all modes, answers, long-context subset
+python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM calls
+```
+
 ## Development
 ```bash
 pytest -q
-ruff check . && mypy core adapters tests scripts
+ruff check . && mypy core adapters evals tests scripts
 ```

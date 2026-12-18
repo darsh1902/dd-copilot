@@ -21,6 +21,7 @@ from core.config import Settings, get_settings
 from core.errors import ConfigurationError
 from core.pipelines.answer_pipeline import AnswerPipeline
 from core.pipelines.ingest_pipeline import IngestPipeline
+from core.pipelines.long_context_pipeline import LongContextPipeline
 from core.ports import Embedder, KeywordIndex, LLMClient, Reranker, VectorStore
 from core.prompts import PromptLibrary
 from core.retrieval import RetrievalConfig, Retriever
@@ -105,6 +106,17 @@ class Container:
             keyword_index=self.keyword_index,
             prompts=self.prompts,
             effort=self.settings.reasoning_effort_extraction,
+        )
+
+    @cached_property
+    def long_context_pipeline(self) -> LongContextPipeline:
+        """The no-retrieval baseline, used by the ablation (evals/run_ablation.py)."""
+        return LongContextPipeline(
+            llm=self.llm,
+            prompts=self.prompts,
+            effort=self.settings.reasoning_effort_extraction,
+            model=self.settings.model_name,
+            max_doc_tokens=self.settings.max_doc_tokens,
         )
 
     @cached_property

@@ -6,6 +6,7 @@
 CLAUDE.md
 .claude/
 data/
+memo.md
 
 # Python
 __pycache__/

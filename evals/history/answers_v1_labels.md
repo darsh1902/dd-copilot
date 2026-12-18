@@ -1,0 +1,47 @@
+## Answers with v1 labels (run on 2026-12-17)
+
+Superseded. These answers were scored against the v1 labels, whose expected facts included some things the questions did not ask for (for example a driver or a prior-year figure). Those extra facts made correct answers count as wrong. The v2 labels keep only the facts each question asks for; see "Answers" above. Retrieval was not affected: the relevant chunks are the same in v1 and v2.
+
+Cost of that full run (retrieval for all modes, answers, long-context subset):
+
+```
+49 LLM call(s): 1,121,288 input tokens (0 cached), 8,238 output tokens (0 reasoning); 2,228 embedding tokens
+estimated cost $0.116292
+```
+
+
+Scored with rules against each label's expected facts (`core.evaluation`), not an LLM judge. An answerable question is **correct** only if the answer says it was found and states every expected fact (all its numbers, or most of its words for a fact without numbers). A trap is correct if the answer is "not found". The rules can miss correct paraphrases, so read accuracy as a lower bound. **Citations verified** counts every citation that `core.verify` matched to its source (chunk for RAG, page for long-context); **fully verified** is the share of found answers whose citations all verified.
+
+| System | n | Accuracy | Answerable correct | Mean fact recall | Traps rejected | False "not found" | Citations verified | Fully verified answers | Cost/query | p50 latency | p95 latency |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| hybrid_rerank (all questions) | 39 | 21/39 (54%) | 13/31 (42%) | 0.62 | 8/8 (100%) | 3/31 (10%) | 48/49 (98%) | 27/28 (96%) | $0.000825 | 5,354 ms | 6,366 ms |
+| hybrid_rerank (long-context subset) | 10 | 3/10 (30%) | 1/8 (12%) | 0.42 | 2/2 (100%) | 1/8 (12%) | 14/14 (100%) | 7/7 (100%) | $0.000842 | 5,538 ms | 6,586 ms |
+| long-context baseline (subset) | 10 | 5/10 (50%) | 3/8 (38%) | 0.69 | 2/2 (100%) | 0/8 (0%) | 19/20 (95%) | 7/8 (88%) | $0.008409 | 1,703 ms | 3,129 ms |
+
+Long-context subset: AAPL-01, AAPL-07, AAPL-08, MSFT-02, MSFT-06, MSFT-07, NKE-02, NKE-07, TRAP-01, TRAP-07. Each call sends one whole filing (60,299 to 99,989 tokens of context); 0 input tokens were served from the prompt cache across the subset.
+
+Incorrect answers:
+
+- `hybrid_rerank_answer` **AAPL-01** (fact recall 0.67): Apple’s fiscal 2026 top line (net sales) was $478,834 million, up $62,673 million year over year from $416,161 million in 2025. The filing does not state the year-over-year increase as a percentage.
+- `hybrid_rerank_answer` **AAPL-05** (said not found): Not found in the filings.
+- `hybrid_rerank_answer` **AAPL-07** (fact recall 0.33): Apple says a significant majority of its manufacturing is performed in whole or in part by outsourcing partners located primarily in China mainland, India, Japan, South Korea, Taiwan and Vietnam. It warns that global supply chains can be highly concentrated and that disruption or instability in regions where it relies on single or limited sources for critical components could cause significant disruptions.
+- `hybrid_rerank_answer` **AAPL-08** (fact recall 0.50): On April 23, 2025, the European Commission fined Apple €500 million in the Article 5(4) investigation and ordered it to remove technical and commercial restrictions that prevent developers from steering users to alternative distribution channels outside the App Store. It also issued preliminary findings in a separate Article 6(4) investigation; the filing says a final violation finding could lead to a cease-and-desist order and fines, but does not say that the Commission had issued a final determination in that investigation.
+- `hybrid_rerank_answer` **MSFT-01** (fact recall 0.67): Microsoft’s top line (revenue) was $331,839 million in fiscal 2026, up 18% from fiscal 2025.
+- `hybrid_rerank_answer` **MSFT-02** (fact recall 0.50): Microsoft Cloud revenue was $214.4 billion in fiscal year 2026.
+- `hybrid_rerank_answer` **MSFT-05** (fact recall 0.67): OpenAI investment gains increased Microsoft’s fiscal 2026 net income by $5.0 billion and diluted EPS by $0.67.
+- `hybrid_rerank_answer` **MSFT-06** (said not found): Not found in the filings.
+- `hybrid_rerank_answer` **MSFT-07** (fact recall 0.00): Microsoft says its AI infrastructure investments may increase operating costs and decrease operating margins. It also discloses risks from limited availability of permitted land, predictable and affordable energy, networking supplies, servers, GPUs, and other components; power constraints or delays could restrict datacenter expansion and impair its ability to meet customer demand and execute its growth strategy. The filing also notes that supply-chain and energy issues, regulation, geopolitical disruptions, and third-party infrastructure disruptions could affect infrastructure availability, reliability, or cost.
+- `hybrid_rerank_answer` **NKE-01** (fact recall 0.33): NIKE, Inc. revenues were $46,398 million in fiscal 2026.
+- `hybrid_rerank_answer` **NKE-02** (fact recall 0.33): NIKE Direct revenues were $17.7 billion in fiscal 2026, compared with $18.8 billion in fiscal 2025, primarily driven by a decrease in traffic.
+- `hybrid_rerank_answer` **NKE-04** (said not found): Not found in the filings.
+- `hybrid_rerank_answer` **NKE-05** (fact recall 0.50): In fiscal 2026, NIKE’s three largest U.S. customers accounted for approximately 29% of sales in the United States. The excerpts do not state how concentrated wholesale customers are globally or what share of sales those customers represented specifically through wholesale.
+- `hybrid_rerank_answer` **NKE-08** (fact recall 0.67): As of June 30, 2026, Swoosh, LLC beneficially owned approximately 79% of NIKE’s Class A Common Stock; if converted, its corresponding ownership of Class B Common Stock would be approximately 16%. Because those shares are available for resale, a sale or the prospect of a substantial sale could adversely affect NIKE’s common-stock market price. The excerpt describes a potential share-overhang risk, but does not identify a separate governance risk from this ownership.
+- `hybrid_rerank_answer` **X-01** (fact recall 0.50): The filings provided cover only NIKE, Inc.; they report fiscal 2026 revenue of $46,398 million. Apple and Microsoft are not covered, so I can’t rank the three companies by fiscal 2026 revenue.
+- `hybrid_rerank_answer` **X-02** (fact recall 0.33): Microsoft has approximately 223,000 full-time employees as of June 30, 2026. The excerpts do not provide employee counts for Apple or a third company, so they do not establish which of all three has the most employees.
+- `hybrid_rerank_answer` **X-04** (fact recall 0.00): The excerpts provide Nike’s Greater China results, but no Apple filing or Apple performance information. Nike’s Greater China revenues decreased 13% on a currency-neutral basis in fiscal 2026, and reported EBIT decreased 20%.
+- `hybrid_rerank_answer` **X-05** (fact recall 0.33): For Microsoft, fiscal 2026 AI-related spending is reflected in cost of revenue, which increased $18.5 billion (21%) driven by Microsoft Cloud growth and continued AI-infrastructure investments; it also appears in research and development, where expenses rose $3.1 billion (9%) due to compute capacity, AI talent, and data investments. The provided Apple excerpts do not identify where AI spending affected its fiscal 2026 P&L.
+- `long_context` **AAPL-07** (fact recall 0.67): Apple says substantially all of its hardware products are manufactured by outsourcing partners located primarily in China mainland, India, Japan, South Korea, Taiwan and Vietnam. It also relies on partners in Asia for final assembly of substantially all hardware products, and says reliance on single-source partners and concentrated supply chains can expose it to disruptions and limit its control over production and distribution.
+- `long_context` **AAPL-08** (fact recall 0.25): The European Commission opened a formal noncompliance investigation into Apple’s App Store rules for developer communications and offers, and a separate investigation into whether Apple’s contractual requirements for developers and app marketplaces violate the DMA. In April 2025, it fined Apple €500 million in the first investigation and ordered Apple to remove restrictions on steering users to alternative distribution channels; it also issued preliminary findings in the second investigation.
+- `long_context` **MSFT-02** (fact recall 0.50): Microsoft Cloud generated $214.4 billion in revenue in fiscal year 2026.
+- `long_context` **MSFT-06** (fact recall 0.33): Microsoft’s capital expenditures—additions to property and equipment—were $115.948 billion for fiscal year 2026.
+- `long_context` **MSFT-07** (fact recall 0.75): Microsoft says its cloud and AI infrastructure investments require substantial and increasing capital expenditures, are made ahead of fully developed revenue streams, and may not generate expected returns if customer demand, Azure AI workload use, or adoption develops more slowly than expected. Demand is difficult to forecast: overinvestment or capacity misalignment could leave infrastructure underused and lead to asset impairments, while demand exceeding available capacity could prevent Microsoft from meeting customer needs on time. The company also cites uncertainty around AI costs—including training and inference, components, and energy—and risks from power, land, permitting, staffing, and component supply constraints that could delay or raise the cost of infrastructure expansion.
