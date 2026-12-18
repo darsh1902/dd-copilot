@@ -1,7 +1,8 @@
 """Ingest every filing in the corpus folder into Qdrant and the BM25 index.
 
-Filings must be named TICKER_YEAR_FORM.pdf (e.g. AAPL_2026_10K.pdf). Safe to re-run: unchanged
-chunks are not re-embedded.
+Ticker, fiscal year and form are read from each filing's cover page; a TICKER_YEAR_FORM.pdf name
+(e.g. AAPL_2026_10K.pdf) fills in any the cover page omits. Safe to re-run: unchanged chunks are
+not re-embedded.
 
     python scripts/ingest_corpus.py                 # ingest data/corpus/*.pdf
     python scripts/ingest_corpus.py --dry-run       # parse and chunk only: no OpenAI, no Qdrant

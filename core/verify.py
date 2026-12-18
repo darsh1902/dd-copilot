@@ -20,6 +20,8 @@ Numbers are compared whole: 391,035 does not match 1,391,035 or 391,036.
 
 Quotes shorter than MIN_QUOTE_WORDS words are rejected as `too_short`: a fragment like "supply
 chain risks" appears in many chunks, so finding it proves little about the claim it supports.
+The exception is a short quote that passes the numeric match above: a labeled figure
+("Total net sales 478,834") is specific because of its numbers.
 """
 
 import re
@@ -182,9 +184,12 @@ def check_citation(
     quote = _SPLIT_THOUSANDS.sub(r"\1,", normalize(citation.quote))
     if not quote:
         return result("empty_quote")
-    if len(quote.split()) < MIN_QUOTE_WORDS:
-        return result("too_short")
     text = _SPLIT_THOUSANDS.sub(r"\1,", normalize(chunk.text))
+    if len(quote.split()) < MIN_QUOTE_WORDS:
+        # A short table row ("Total net sales 478,834") is specific because of its figures:
+        # it may still pass the numeric match, never the exact or fuzzy one.
+        coverage = numeric_match(quote, text)
+        return result("numeric", coverage) if coverage is not None else result("too_short")
     if quote in text:
         return result("exact", 1.0)
 

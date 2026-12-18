@@ -1,7 +1,8 @@
 """PDF and HTML ingestion: text extraction, filing metadata, and the long-context token budget.
 
-Filings are named `TICKER_YEAR_FORM.pdf` (e.g. `AAPL_2026_10K.pdf`); ticker, fiscal year and form
-come from the name. The company name comes from the cover page.
+A filing's ticker, fiscal year, form and company name are read from its cover page, so any 10-K
+PDF works as it is downloaded. A `TICKER_YEAR_FORM.pdf` name (e.g. `AAPL_2026_10K.pdf`) fills in
+whatever the cover page does not state.
 """
 
 import re
@@ -27,6 +28,16 @@ _AFTER_FILE_NUMBER = re.compile(
     r"commission file number[^\n]*\n(?:\s*\n)*\s*([^\n]*\S)", re.IGNORECASE
 )
 _COVER_PAGES = 2
+
+# "For the fiscal year ended September 26, 2026": the fiscal year is the year it ends in.
+_FISCAL_YEAR = re.compile(r"fiscal\s+year\s+ended\s+[a-z]+\.?\s*\d{1,2},?\s*(\d{4})", re.IGNORECASE)
+# "FORM 10-K" at the top of the cover page.
+_FORM = re.compile(r"\bform\s+(\d{1,2}-[a-z]{1,2})\b", re.IGNORECASE)
+# The ticker is the first short all-caps line of the securities table, which sits between
+# "Section 12(b)" and "Section 12(g)" ("Common Stock ...\nAAPL\nThe Nasdaq Stock Market LLC").
+_SECURITIES_TABLE = re.compile(r"12\(b\)(.*?)12\(g\)", re.IGNORECASE | re.DOTALL)
+_TICKER_LINE = re.compile(r"[A-Z]{1,5}(?:\.[A-Z])?")
+_NOT_TICKERS = frozenset({"NONE", "NYSE", "LLC", "INC", "THE", "ACT", "OF", "N/A"})
 
 
 def extract_pages(source: bytes | Path, *, max_pages: int | None = None) -> list[Page]:
@@ -83,24 +94,85 @@ def company_name(pages: list[Page]) -> str | None:
     return None
 
 
+def cover_metadata(pages: list[Page]) -> tuple[str | None, int | None, str | None]:
+    """(ticker, fiscal year, form) from the cover page; None for each one it does not state."""
+    cover = "\n".join(p.text for p in pages[:_COVER_PAGES])
+    year_match = _FISCAL_YEAR.search(cover)
+    form_match = _FORM.search(cover)
+    ticker = None
+    if table := _SECURITIES_TABLE.search(cover):
+        lines = (line.strip() for line in table.group(1).splitlines())
+        ticker = next(
+            (s for s in lines if _TICKER_LINE.fullmatch(s) and s not in _NOT_TICKERS), None
+        )
+    return (
+        ticker,
+        int(year_match.group(1)) if year_match else None,
+        normalize_form(form_match.group(1)) if form_match else None,
+    )
+
+
+def filing_metadata(
+    pages: list[Page],
+    source: str,
+    *,
+    ticker: str | None = None,
+    fiscal_year: int | None = None,
+    form: str | None = None,
+) -> tuple[str, int, str]:
+    """(ticker, fiscal year, form): the values given, else the cover page's, else the ones in a
+    TICKER_YEAR_FORM.pdf file name. Raises IngestionError if any is still unknown."""
+    cover_ticker, cover_year, cover_form = cover_metadata(pages)
+    ticker, fiscal_year, form = (
+        ticker or cover_ticker,
+        fiscal_year or cover_year,
+        form or cover_form,
+    )
+    if ticker is None or fiscal_year is None or form is None:
+        try:
+            name_ticker, name_year, name_form = parse_filing_name(Path(source))
+        except IngestionError:
+            missing = [
+                what
+                for what, value in (
+                    ("ticker", ticker),
+                    ("fiscal year", fiscal_year),
+                    ("form", form),
+                )
+                if value is None
+            ]
+            raise IngestionError(
+                f"{source}: could not read the {' and '.join(missing)} from the cover page. "
+                "Is this a 10-K? If it is, rename it like AAPL_2026_10K.pdf and upload it again."
+            ) from None
+        ticker, fiscal_year, form = (
+            ticker or name_ticker,
+            fiscal_year or name_year,
+            form or name_form,
+        )
+    return ticker.upper(), fiscal_year, normalize_form(form)
+
+
 def load_filing(path: Path) -> Filing:
     """Read a filing PDF and its metadata. Raises IngestionError if either is unusable."""
-    ticker, year, form = parse_filing_name(path)
-    return _filing(extract_pages(path), ticker, year, form, source=path.name)
+    pages = extract_pages(path)
+    return _filing(pages, *filing_metadata(pages, path.name), source=path.name)
 
 
 def load_filing_bytes(
     data: bytes,
     *,
-    ticker: str,
-    fiscal_year: int,
-    form: str,
+    ticker: str | None = None,
+    fiscal_year: int | None = None,
+    form: str | None = None,
     max_pages: int | None = None,
     source: str = "upload",
 ) -> Filing:
-    """A filing from PDF bytes (an upload) with its metadata given by the caller."""
+    """A filing from PDF bytes (an upload). Metadata the caller does not give is read from the
+    cover page, then from the file name (`source`)."""
     pages = extract_pages(data, max_pages=max_pages)
-    return _filing(pages, ticker.upper(), fiscal_year, normalize_form(form), source=source)
+    metadata = filing_metadata(pages, source, ticker=ticker, fiscal_year=fiscal_year, form=form)
+    return _filing(pages, *metadata, source=source)
 
 
 def load_filing_html(

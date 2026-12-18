@@ -74,7 +74,7 @@ from core.errors import (
     LLMError,
     RetrievalError,
 )
-from core.ingest import load_filing, load_filing_bytes, parse_filing_name
+from core.ingest import load_filing, load_filing_bytes
 from core.log_config import configure_logging
 from core.pipelines.ingest_pipeline import IngestPipeline
 
@@ -220,9 +220,10 @@ INGEST_BODY: dict[str, Any] = {
 class Upload:
     filename: str
     data: bytes
-    ticker: str
-    fiscal_year: int
-    form: str
+    # Given as form fields, else read from the PDF's cover page (then its file name).
+    ticker: str | None
+    fiscal_year: int | None
+    form: str | None
 
 
 def validation_error(exc: ValidationError) -> RequestValidationError:
@@ -251,7 +252,7 @@ def too_large(max_bytes: int) -> ApiError:
 
 
 async def read_upload(request: Request, max_bytes: int) -> Upload:
-    """The uploaded PDF and its filing metadata (form fields first, then the file name)."""
+    """The uploaded PDF and any filing metadata sent with it as form fields."""
     length = request.headers.get("content-length", "")
     if length.isdigit() and int(length) > max_bytes + _FORM_OVERHEAD_BYTES:
         raise too_large(max_bytes)
@@ -275,19 +276,7 @@ async def read_upload(request: Request, max_bytes: int) -> Upload:
     except ValidationError as exc:
         raise validation_error(exc) from exc
 
-    ticker, year, form_name = fields.ticker, fields.fiscal_year, fields.form
-    if ticker is None or year is None or form_name is None:
-        try:
-            name_ticker, name_year, name_form = parse_filing_name(Path(filename))
-        except IngestionError as exc:
-            raise ApiError(
-                422,
-                "invalid_upload",
-                "Give ticker, fiscal_year and form as form fields, or name the file "
-                f"TICKER_YEAR_FORM.pdf (e.g. AAPL_2026_10K.pdf); got {filename!r}.",
-            ) from exc
-        ticker, year, form_name = ticker or name_ticker, year or name_year, form_name or name_form
-    return Upload(filename, data, ticker, year, form_name)
+    return Upload(filename, data, fields.ticker, fields.fiscal_year, fields.form)
 
 
 def ingest_upload(pipeline: IngestPipeline, upload: Upload, max_pages: int) -> IngestFileResult:
@@ -408,8 +397,8 @@ def create_app(container: Container | None = None, *, configure_logs: bool = Tru
 
         - JSON `{"files": [...]}` (or no body): PDFs from the corpus folder. A file that cannot
           be read is reported in its result; the others are still ingested.
-        - multipart/form-data: one uploaded PDF in `file`, with optional `ticker`,
-          `fiscal_year` and `form` fields (otherwise read from a TICKER_YEAR_FORM.pdf name).
+        - multipart/form-data: one uploaded PDF in `file`. Ticker, fiscal year and form are read
+          from its cover page; optional `ticker`, `fiscal_year` and `form` fields override them.
           It replaces any indexed filing with the same ticker, year and form.
         """
         job: Callable[[], list[IngestFileResult]]

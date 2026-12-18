@@ -235,5 +235,20 @@ def test_numbers_far_apart_in_the_chunk_fail() -> None:
     assert check.outcome == "no_match"
 
 
+def test_short_table_quote_verifies_as_a_numeric_match() -> None:
+    # Under six words, but its label and figures are in the chunk in order: verified.
+    check = check_citation(
+        Citation(chunk_id="table", page=31, quote="Total net sales $1,514.7"), TABLES
+    )
+    assert check.verified and check.outcome == "numeric"
+
+
+def test_short_quote_must_still_pass_the_numeric_match() -> None:
+    assert table_check("Total net sales $1,514.9") == "too_short"  # invented figure
+    assert table_check("Total net losses $1,514.7") == "too_short"  # wrong label
+    assert table_check("$1,390.8 $1,514.7") == "too_short"  # numbers alone, no label
+    assert table_check("Total net sales") == "too_short"  # no numbers
+
+
 def test_quote_without_numbers_gets_no_numeric_path() -> None:
     assert table_check("Total net sales products services category millions") == "no_match"

@@ -39,9 +39,9 @@ streamlit run ui/app.py              # UI on http://localhost:8501 (another term
 1. In the sidebar, **Find a 10-K** opens SEC EDGAR's full-text search
    (https://www.sec.gov/search-filings) in a new tab. Find the company's latest 10-K and save
    it as a PDF (the browser's Print > Save as PDF works on the HTML filing).
-2. Under **Upload your own PDF**, upload it. Name it `TICKER_YEAR_FORM.pdf`
-   (e.g. `GOOGL_2026_10K.pdf`) or fill in the ticker and fiscal year. PDF only, up to 30 MB and
-   500 pages; Streamlit's upload limit matches the API's (`.streamlit/config.toml`).
+2. Under **Upload your own PDF**, upload it as it is: the ticker, fiscal year and form are read
+   from the filing's cover page. PDF only, up to 30 MB and 500 pages; Streamlit's upload limit
+   matches the API's (`.streamlit/config.toml`).
 3. The filing is parsed, chunked, embedded and indexed, then selected. Click **Analyze**, or ask
    questions in the Ask tab.
 
@@ -157,7 +157,8 @@ logic: the UI calls only the API.
   appear in the chunk in the same order and close together (ignoring `$`, `%`, thousands
   separators and line breaks), and at least 80% of its words appear in the chunk. Quotes under
   6 words are rejected as `too_short`, because short fragments match too many chunks to count
-  as evidence. A risk flag is marked verified only if all of its citations pass.
+  as evidence, unless they pass the `numeric` match (a labeled figure such as
+  "Total net sales 478,834"). A risk flag is marked verified only if all of its citations pass.
 - **Fakes over mocks.** `tests/fakes.py` has an in-memory fake for every port, so unit tests never
   touch the network.
 - **Prompt caching.** Each agent's system prompt goes in `instructions` and is identical on
@@ -193,9 +194,10 @@ CPU/MPS only. On Linux, install the CPU-only wheel first to avoid several GB of 
 `pip install torch --index-url https://download.pytorch.org/whl/cpu`. The Docker image has no
 `rerank` extra.
 
-Put your own PDFs in `data/corpus/` (gitignored), named `TICKER_YEAR_FORM.pdf`, e.g.
-`AAPL_2026_10K.pdf`. Ticker, fiscal year and form come from the filename; the company name comes
-from the cover page.
+Put your own PDFs in `data/corpus/` (gitignored), under any name. The ticker, fiscal year, form
+and company name are read from the cover page (the fiscal year is the year the fiscal year ends
+in). If the cover page does not state one of them, a `TICKER_YEAR_FORM.pdf` name such as
+`AAPL_2026_10K.pdf` supplies it.
 
 ## Ingestion
 ```bash
@@ -240,7 +242,7 @@ Start them as in the [Quickstart](#quickstart). OpenAPI docs: http://localhost:8
 | `POST /ask` | `{"question": ..., "ticker"?, "fiscal_year"?, "items"?}`: answer, citations with verification results, retrieved chunks, retrieval debug rows, usage |
 | `POST /analyze/{ticker}/{year}` | Company snapshot, risk flags (high severity first) and memo, with verified citations |
 | `GET /memo/{ticker}/{year}` | The memo only; served from the result cache after `/analyze` |
-| `POST /ingest` | JSON `{"files"?: ["AAPL_2026_10K.pdf"]}`: ingest from `CORPUS_DIR` (all PDFs if omitted). Or multipart upload: `file` plus optional `ticker`, `fiscal_year`, `form` (else read from a `TICKER_YEAR_FORM.pdf` name) |
+| `POST /ingest` | JSON `{"files"?: ["AAPL_2026_10K.pdf"]}`: ingest from `CORPUS_DIR` (all PDFs if omitted). Or multipart upload: `file`, with ticker, fiscal year and form read from its cover page (optional `ticker`, `fiscal_year`, `form` fields override them) |
 
 - **Validation**: request bodies reject unknown fields; tickers, years, Items and file names are
   checked; questions are 3 to 1,000 characters. Unknown filings return 404.
@@ -366,6 +368,9 @@ python evals/run_ablation.py --skip-answers   # retrieval metrics only, no LLM c
 - **Guard rails, not measurements:** the upload limits (30 MB, 500 pages), the rate limits and
   the 6-per-minute analysis limit are reasonable defaults, not tuned on traffic. Only the token
   budget (60k) rests on a measurement (a full analysis used about 31k).
+- **Cover-page metadata is read with simple rules**, tested on Apple, Microsoft and Nike
+  layouts. A company with no listed stock has no ticker on its cover page; such an upload is
+  rejected with a message asking to rename the file like `AAPL_2026_10K.pdf`.
 - **Getting a filing takes a manual step**: find it on EDGAR and save it as a PDF. Ingesting
   EDGAR's HTML directly would remove the print-to-PDF step. The HTML text extractor and
   page-less citations (cited by Item) are already in `core/html_text.py` and tested, but no

@@ -61,8 +61,8 @@ class IngestRequest(_Request):
 
 
 class UploadFields(_Request):
-    """Form fields sent with an uploaded PDF. Each one that is missing is read from the file
-    name (TICKER_YEAR_FORM.pdf)."""
+    """Optional form fields sent with an uploaded PDF. Each one that is missing is read from the
+    PDF's cover page, then from a TICKER_YEAR_FORM.pdf file name."""
 
     ticker: Ticker | None = None
     fiscal_year: FiscalYear | None = None

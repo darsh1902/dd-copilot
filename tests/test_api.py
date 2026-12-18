@@ -371,11 +371,30 @@ def test_upload_fills_missing_fields_from_the_file_name(tmp_path: Path) -> None:
     assert (result["ticker"], result["fiscal_year"]) == ("ZETA", 2024)
 
 
+COVER_PAGE = (
+    "FORM 10-K\nFor the fiscal year ended January 31, 2026\n"
+    "ZETA WIDGETS INC.\n(Exact name of registrant as specified in its charter)\n"
+    "Securities registered pursuant to Section 12(b) of the Act:\n"
+    "Common Stock\nZETA\nNew York Stock Exchange\n"
+    "Securities registered pursuant to Section 12(g) of the Act: None"
+)
+
+
+def test_upload_reads_metadata_from_the_cover_page(tmp_path: Path) -> None:
+    # Any file name: what a user gets when they save a 10-K from EDGAR.
+    pdf = make_pdf([COVER_PAGE, *FILING_TEXT[1:]])
+    response = upload(Api(tmp_path), "zeta-20260131.pdf", pdf)
+    assert response.status_code == 200
+    [result] = response.json()["results"]
+    assert (result["ticker"], result["fiscal_year"], result["form"]) == ("ZETA", 2026, "10-K")
+
+
 def test_upload_without_metadata_is_rejected(tmp_path: Path) -> None:
+    # No ticker or fiscal year on the cover page, and a file name that does not give them.
     response = upload(Api(tmp_path), "annual report.pdf", make_pdf(FILING_TEXT))
     assert response.status_code == 422
-    assert response.json()["error"] == "invalid_upload"
-    assert "TICKER_YEAR_FORM.pdf" in response.json()["detail"]
+    assert response.json()["error"] == "ingestion_failed"
+    assert "ticker and fiscal year" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(

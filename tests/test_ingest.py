@@ -7,6 +7,7 @@ from core.domain import Page
 from core.errors import BudgetExceededError, DocumentTooLargeError, IngestionError
 from core.ingest import (
     company_name,
+    cover_metadata,
     estimate_tokens,
     extract_pages,
     load_document,
@@ -126,3 +127,60 @@ def test_load_filing_falls_back_to_ticker_for_company(tmp_path: Path) -> None:
     pdf = tmp_path / "TEST_2026_10K.pdf"
     pdf.write_bytes(make_pdf(["No cover page"]))
     assert load_filing(pdf).company == "TEST"
+
+
+# Cover-page layouts as PyMuPDF extracts them from real 10-Ks (company and figures invented).
+TABLE_ROW_COVER = (
+    "FORM 10-K\n(Mark One)\nFor the fiscal year ended September\u00a026, 2026\n"
+    "Securities registered pursuant to Section 12(b) of the Act:\n"
+    "Title of each class\nTrading\nsymbol(s)\nName of each exchange on which registered\n"
+    "Common Stock, $0.00001 par value per share\nACME\nThe Nasdaq Stock Market LLC\n"
+    "1.625% Notes due 2030\n\u2014\nThe Nasdaq Stock Market LLC\n"
+    "Securities registered pursuant to Section 12(g) of the Act: None"
+)
+SPACED_COVER = (
+    "FORM 10-K\n\u00a0\nFor the Fiscal Year Ended June 30, 2026\n\u00a0\n"
+    "Securities registered pursuant to Section 12(b) of the Act:\n\u00a0\n"
+    "Title of each class\n\u00a0\nTrading Symbol \u00a0\n"
+    "Common stock\n\u00a0\nACME\n\u00a0\nNASDAQ\n"
+    "Securities registered pursuant to Section 12(g) of the Act:\nNone"
+)
+UPPERCASE_COVER = (
+    "FORM 10-K\nFOR THE FISCAL YEAR ENDED MAY 31, 2026\n"
+    "SECURITIES REGISTERED PURSUANT TO SECTION 12(B) OF THE ACT:\n"
+    "Class B Common Stock\nACME\nNew York Stock Exchange\n(Title of each class)\n"
+    "SECURITIES REGISTERED PURSUANT TO SECTION 12(G) OF THE ACT:\nNONE"
+)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    [TABLE_ROW_COVER, SPACED_COVER, UPPERCASE_COVER],
+    ids=["table-rows", "spaced-cells", "uppercase"],
+)
+def test_cover_metadata_reads_ticker_year_and_form(cover: str) -> None:
+    assert cover_metadata([Page(page=1, text=cover)]) == ("ACME", 2026, "10-K")
+
+
+def test_cover_metadata_is_none_for_what_the_cover_omits() -> None:
+    assert cover_metadata([Page(page=1, text="Annual report of Acme")]) == (None, None, None)
+
+
+def test_load_filing_needs_no_special_file_name(tmp_path: Path) -> None:
+    pdf = tmp_path / "acme-annual-report.pdf"
+    pdf.write_bytes(make_pdf([UPPERCASE_COVER, "ITEM 1. BUSINESS"]))
+    filing = load_filing(pdf)
+    assert (filing.ticker, filing.fiscal_year, filing.form) == ("ACME", 2026, "10-K")
+
+
+def test_cover_page_wins_over_the_file_name(tmp_path: Path) -> None:
+    pdf = tmp_path / "ACME_2025_10K.pdf"  # a wrong year in the name
+    pdf.write_bytes(make_pdf([UPPERCASE_COVER]))
+    assert load_filing(pdf).fiscal_year == 2026
+
+
+def test_unreadable_metadata_names_what_is_missing(tmp_path: Path) -> None:
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(make_pdf(["FORM 10-K\nFor the fiscal year ended May 31, 2026"]))
+    with pytest.raises(IngestionError, match="could not read the ticker from the cover page"):
+        load_filing(pdf)

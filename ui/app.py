@@ -387,26 +387,18 @@ def upload_section() -> None:
         st.form("upload", border=False, clear_on_submit=True),
     ):
         pdf = st.file_uploader("10-K as PDF", type=["pdf"])
-        st.caption(
-            "Name it TICKER_YEAR_FORM.pdf (e.g. ACME_2026_10K.pdf), or fill in the "
-            "fields. Uploads are visible to every user of this app."
-        )
-        left, right = st.columns(2)
-        ticker = left.text_input("Ticker", max_chars=10)
-        year = right.text_input("Fiscal year", max_chars=4)
+        st.caption("Company and year are read from the filing. Uploads are visible to everyone.")
         submitted = st.form_submit_button("Upload and index")
     if notice := st.session_state.pop("notice", None):
         st.success(notice)
     if not (submitted and pdf):
         return
-    fields = {k: v.strip() for k, v in (("ticker", ticker), ("fiscal_year", year)) if v.strip()}
     try:
         with st.spinner(f"Indexing {pdf.name}..."):
             body = call(
                 "POST",
                 "/ingest",
                 files={"file": (pdf.name, pdf.getvalue(), "application/pdf")},
-                data=fields,
             )
     except ApiError as exc:
         st.error(str(exc))
