@@ -43,6 +43,9 @@ chunks, about 271k embedding tokens. Setting `QDRANT_URL` (and `QDRANT_API_KEY`)
 server keeps the vectors across restarts instead.
 
 ## Try any company
+To skip the search, click **Try this file: Apple 10-K** next to **Analyze**: it indexes the bundled
+Apple filing if needed and selects it. For any other company:
+
 1. In the sidebar, **Find a 10-K** opens SEC EDGAR's full-text search
    (https://www.sec.gov/search-filings) in a new tab. Find the company's latest 10-K and save
    it as a PDF (the browser's Print > Save as PDF works on the HTML filing).

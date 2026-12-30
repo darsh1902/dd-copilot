@@ -4,7 +4,8 @@ Answers due-diligence questions about any SEC 10-K filing, with every quote chec
 filing before it is shown.
 
 **Live demo: <https://dd-copilot-a312.onrender.com/>**. The first load can take about a minute:
-the free host wakes up and indexes the sample filings (Apple, Microsoft, Nike).
+the free host wakes up and indexes the sample filings (Apple, Microsoft, Nike). No filing at hand?
+Click **Try this file: Apple 10-K**, then **Analyze**.
 
 > **Demo GIF: placeholder.** Record `docs/demo.gif` (upload a 10-K, Analyze, open a ✓
 > citation, ask a question), then replace this note with `![Demo](docs/demo.gif)`.

@@ -8,6 +8,7 @@ The API's address comes from DD_API_URL (default http://localhost:8000).
 
 import os
 import re
+import time
 import uuid
 from typing import Any, Literal
 
@@ -18,6 +19,11 @@ SEC_SEARCH_URL = "https://www.sec.gov/search-filings"
 API_URL = os.environ.get("DD_API_URL", "http://localhost:8000").rstrip("/")
 # An analysis makes three model calls (two at medium reasoning effort), so allow minutes.
 TIMEOUT = httpx.Timeout(10.0, read=600.0)
+
+# The filing behind the "try this file" button: committed in corpus/, which the API can index.
+SAMPLE_FILE = "AAPL_2026_10K.pdf"
+SAMPLE_TICKER, SAMPLE_YEAR = "AAPL", 2026
+SAMPLE_WAIT_S = 180.0  # how long to wait for an ingestion that is already running
 
 Color = Literal["green", "orange", "red", "gray", "blue"]
 STATUS: dict[str, tuple[str, Color, str]] = {
@@ -44,7 +50,9 @@ Json = dict[str, Any]
 
 
 class ApiError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # None if the API could not be reached
 
 
 def call(method: str, path: str, *, session: bool = True, **kwargs: Any) -> Json:
@@ -56,7 +64,7 @@ def call(method: str, path: str, *, session: bool = True, **kwargs: Any) -> Json
     except httpx.HTTPError as exc:
         raise ApiError(f"Cannot reach the API at {API_URL} ({exc}).") from exc
     if response.status_code >= 400:
-        raise ApiError(error_text(response))
+        raise ApiError(error_text(response), response.status_code)
     body: Json = response.json()
     return body
 
@@ -369,13 +377,73 @@ def refresh_catalog() -> None:
     health.clear()
 
 
-def select(ticker: str, year: int, message: str) -> None:
+def select(ticker: str, year: int, message: str, *, notice: str = "notice") -> None:
     """Refresh the company list, select the filing and show `message` after the rerun."""
     refresh_catalog()
-    st.session_state.ticker_choice = ticker
-    st.session_state.year_choice = year
-    st.session_state.notice = message
+    # Applied at the start of the rerun: a selectbox's state cannot change once it is drawn.
+    st.session_state.pending_filing = (ticker, year)
+    st.session_state[notice] = message
     st.rerun()
+
+
+def apply_pending_selection() -> None:
+    if pending := st.session_state.pop("pending_filing", None):
+        st.session_state.ticker_choice, st.session_state.year_choice = pending
+
+
+def sample_indexed() -> bool:
+    refresh_catalog()
+    return any(f["ticker"] == SAMPLE_TICKER and f["fiscal_year"] == SAMPLE_YEAR for f in filings())
+
+
+def index_sample() -> None:
+    """Index the sample filing unless it already is. The API runs one ingestion at a time (409
+    while busy, e.g. indexing the bundled filings at startup), so wait for that one, which may
+    include the sample, before asking again."""
+    deadline = time.monotonic() + SAMPLE_WAIT_S
+    while not sample_indexed():
+        try:
+            body = call("POST", "/ingest", json={"files": [SAMPLE_FILE]})
+        except ApiError as exc:
+            if exc.status != 409:
+                raise
+            while health().get("ingesting") and not sample_indexed():
+                if time.monotonic() > deadline:
+                    raise ApiError("Still indexing other filings. Try again in a minute.") from exc
+                time.sleep(2)
+            continue
+        [result] = body["results"]
+        if not result["ok"]:
+            raise ApiError(f"Could not index the sample filing: {result['error']}")
+        record_ingest(result)
+        return
+
+
+def sample_button(row: Any) -> None:
+    """One click to load Apple's 10-K, for visitors without a filing at hand."""
+    if row.button("Try this file: Apple 10-K", icon=":material/description:"):
+        try:
+            with st.spinner("Loading and indexing Apple's 10-K..."):
+                index_sample()
+        except ApiError as exc:
+            st.error(str(exc))
+            return
+        select(
+            SAMPLE_TICKER,
+            SAMPLE_YEAR,
+            f"Apple's FY{SAMPLE_YEAR} 10-K is ready. Now click **Analyze**.",
+            notice="sample_notice",
+        )
+    if notice := st.session_state.pop("sample_notice", None):
+        st.success(notice)
+
+
+def page_header() -> None:
+    st.title("Due Diligence Co-Pilot")
+    st.caption(
+        "Answers from SEC 10-K filings. Every quote is checked against the chunk it cites: "
+        "✓ found in the source, ✗ not found (treat as unconfirmed)."
+    )
 
 
 def find_card() -> None:
@@ -423,6 +491,8 @@ def upload_section() -> None:
 def main() -> None:
     st.set_page_config(page_title="Due Diligence Co-Pilot", page_icon="📑", layout="wide")
     init_state()
+    apply_pending_selection()
+    main_area = st.container()
 
     with st.sidebar:
         find_card()
@@ -441,6 +511,10 @@ def main() -> None:
         if not catalog:
             if not info.get("ingesting"):
                 st.info("No filings indexed yet: upload a 10-K PDF above.")
+            with main_area:
+                page_header()
+                st.caption("No filing at hand? Start with this one.")
+                sample_button(st.container(horizontal=True))
             st.stop()
         companies = {f["ticker"]: f["company"] for f in catalog}
         tickers = sorted(companies)
@@ -459,16 +533,14 @@ def main() -> None:
             "prompts " + ", ".join(f"{k} {v}" for k, v in info["prompts"].items())
         )
 
-    st.title("Due Diligence Co-Pilot")
-    st.caption(
-        "Answers from SEC 10-K filings. Every quote is checked against the chunk it cites: "
-        "✓ found in the source, ✗ not found (treat as unconfirmed)."
-    )
+    page_header()
 
     key = f"{ticker}/{year}"
     analysis = st.session_state.analyses.get(key)
     row = st.container(horizontal=True, vertical_alignment="center")
-    if row.button(f"Analyze {ticker} FY{year}", type="primary"):
+    analyze_clicked = row.button("Analyze", type="primary")
+    sample_button(row)
+    if analyze_clicked:
         try:
             with st.spinner("Extracting the snapshot, risk flags and memo..."):
                 analysis = call("POST", f"/analyze/{key}")
@@ -482,7 +554,7 @@ def main() -> None:
     snapshot, risks, ask, memo = st.tabs(["Snapshot", "Risk Flags", "Ask", "Memo"])
     with ask:
         ask_tab(ticker, year)
-    hint = f"Click **Analyze {ticker} FY{year}** above to run the analysis."
+    hint = "Click **Analyze** above to run the analysis."
     for tab, render in ((snapshot, snapshot_tab), (risks, risks_tab), (memo, memo_tab)):
         with tab:
             if analysis:
